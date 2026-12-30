@@ -1,0 +1,199 @@
+# BananaOS for the Anbernic RG DDS (SM7675), OpenABL microSD image. Build: make rgdds
+BR2_aarch64=y
+BR2_cortex_a55=y
+BR2_OPTIMIZE_2=y
+# a handheld that runs its own games for one person: no stack protector in every function and no eager binding of
+# every symbol at start; FORTIFY level 1 stays, it costs nothing
+BR2_SSP_NONE=y
+BR2_RELRO_PARTIAL=y
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_BANANA_PATH)/patches $(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/patches"
+# The Arm GNU AArch64 toolchain builds on both x86_64 and aarch64 build hosts (Bootlin's toolchains are x86_64-only;
+# the RG DDS itself is aarch64).
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_ARM_AARCH64=y
+BR2_CCACHE=y
+BR2_CCACHE_INITIAL_SETUP="--max-size=3G"
+BR2_JLEVEL=2
+# BR2_DOWNLOAD_FORCE_CHECK_HASHES is not set
+BR2_TARGET_GENERIC_HOSTNAME="banana"
+BR2_TARGET_GENERIC_ISSUE="Banana"
+BR2_INIT_BUSYBOX=y
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_BANANA_PATH)/board/rgds/busybox.fragment"
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_ENABLE_LOCALE_PURGE=y
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_BANANA_PATH)/../system/rootfs $(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/rootfs"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_BANANA_PATH)/board/rgds/post-build.sh $(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/post-image.sh"
+BR2_ROOTFS_POST_SCRIPT_ARGS="rgdds"
+
+# kernel: OHC 7.4-rc3 base + ROCKNIX's SM7675 RG DDS series (vendored in board/rgdds/linux-patches; provenance in
+# board/rgdds/UPSTREAM-SOURCES.md), plus the Campaign 4/5 upstream backports in linux-patches/9001-*.patch .. 9015-*.patch
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="https://github.com/OpenHandheldCollective/linux/archive/66fca582bc040f959280a73546b35dc264697185.tar.gz"
+BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/linux-dds.config"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_BANANA_PATH)/board/rgdds/linux-banana.fragment"
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="qcom/sm7675-anbernic-rg-dds"
+# The build host provides libssl and libelf headers (the RG DDS Arch rootfs has both); Buildroot's host-openssl
+# and host-libelf would add a long build. Uncomment on a host without the development libraries.
+# BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL is not set
+# BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF is not set
+
+# root filesystem: squashfs zstd (the kernel reads LZ4 too)
+BR2_TARGET_ROOTFS_SQUASHFS=y
+BR2_TARGET_ROOTFS_SQUASHFS4_ZSTD=y
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_DTC=y
+BR2_PACKAGE_DTC=y
+BR2_PACKAGE_DTC_PROGRAMS=y
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_MTOOLS=y
+
+# firmware: SM7675 GPU/ADSP/CDSP/WPSS/amp/topology/WCN6750 blobs from ROCKNIX's pinned extra-firmware, and cfg80211's
+# regulatory database
+BR2_PACKAGE_RGDDS_FIRMWARE=y
+BR2_PACKAGE_WIRELESS_REGDB=y
+
+BR2_PACKAGE_BANANA_UI=y
+BR2_PACKAGE_BANANAD=y
+BR2_PACKAGE_BANANAFRONT=y
+# (its shaders are SuperDrastic's files; the rest of that package is for DraStic, which this image doesn't have)
+BR2_PACKAGE_SUPERDRASTIC=y
+BR2_PACKAGE_SUPERDRASTIC_SHADERS_ONLY=y
+BR2_PACKAGE_LIBRETRO_GAMBATTE=y
+BR2_PACKAGE_LIBRETRO_MGBA=y
+BR2_PACKAGE_ALSA_UTILS=y
+BR2_PACKAGE_ALSA_UTILS_AMIXER=y
+BR2_PACKAGE_ALSA_UTILS_ALSACTL=y
+BR2_PACKAGE_ALSA_UTILS_ALSAUCM=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_LIBCURL_OPENSSL=y
+BR2_PACKAGE_LIBSSH2_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_WPA_SUPPLICANT_AUTOSCAN=y
+BR2_PACKAGE_KSMBD_TOOLS=y
+BR2_PACKAGE_DROPBEAR=y
+# BR2_PACKAGE_DROPBEAR_CLIENT is not set
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_PACKAGE_GESFTPSERVER=y
+BR2_PACKAGE_LIBXCRYPT=y
+BR2_PACKAGE_BLUEZ5_UTILS=y
+BR2_PACKAGE_BLUEZ5_UTILS_CLIENT=y
+BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_HID=y
+BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_HOG=y
+BR2_PACKAGE_BLUEZ_ALSA=y
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+BR2_PACKAGE_KMOD=y
+BR2_PACKAGE_KMOD_TOOLS=y
+BR2_PACKAGE_EXFATPROGS=y
+BR2_PACKAGE_UTIL_LINUX=y
+BR2_PACKAGE_UTIL_LINUX_BINARIES=y
+BR2_PACKAGE_UTIL_LINUX_PARTX=y
+# BR2_PACKAGE_ROCKNIXDS_STORE is not set
+# BR2_PACKAGE_DODAKVARTER is not set
+# BR2_PACKAGE_MAME_GNW is not set
+
+# GPU: Mesa's freedreno for the Adreno 735, with EGL, OpenGL ES, GBM and the Turnip Vulkan driver. The 2026-12-19
+# image had no libEGL at all, so every frontend drew in software and no shader could run.
+BR2_PACKAGE_MESA3D_FREEDRENO=y
+BR2_PACKAGE_TURNIP_A22=y
+# SDL2 on KMS/DRM with OpenGL ES: what the emulators that are not BananaFront open
+BR2_PACKAGE_SDL2=y
+BR2_PACKAGE_SDL2_KMSDRM=y
+BR2_PACKAGE_SDL2_OPENGLES=y
+# 3DS: Azahar RF (rfandango's Adreno-only fork), Qt6 on EGLFS with OpenGL ES. The fork publishes Android APKs
+# only, so it is built from source; its Linux build has no non-Qt frontend (citra_meta refuses to build
+# without ENABLE_QT, and citra_cli is only a compression tool).
+# BR2_PACKAGE_QT6 is the umbrella: every module below is inside `if BR2_PACKAGE_QT6`, and without it Kconfig
+# drops the module lines silently (seen on 2026-12-20: a build that configured with none of them set).
+BR2_PACKAGE_QT6=y
+BR2_PACKAGE_QT6BASE=y
+BR2_PACKAGE_QT6BASE_GUI=y
+BR2_PACKAGE_QT6BASE_WIDGETS=y
+BR2_PACKAGE_QT6BASE_CONCURRENT=y
+BR2_PACKAGE_QT6BASE_DBUS=y
+BR2_PACKAGE_QT6BASE_EGLFS=y
+BR2_PACKAGE_QT6BASE_OPENGL=y
+BR2_PACKAGE_QT6BASE_OPENGL_ES2=y
+BR2_PACKAGE_QT6BASE_FONTCONFIG=y
+BR2_PACKAGE_QT6BASE_PNG=y
+BR2_PACKAGE_QT6BASE_JPEG=y
+BR2_PACKAGE_QT6BASE_DEFAULT_QPA="eglfs"
+BR2_PACKAGE_QT6MULTIMEDIA=y
+BR2_PACKAGE_QT6MULTIMEDIA_ALSA=y
+BR2_PACKAGE_DEJAVU=y
+BR2_PACKAGE_AZAHAR_RF=y
+# Nintendo DS: BananaDS (patches/bananads turns its picture for this handheld's portrait panels)
+BR2_PACKAGE_BANANADS=y
+# run-port starts the ports' scripts with bash
+BR2_PACKAGE_BASH=y
+# iw: the Wi-Fi link's power save and state. On 2026-12-20 the DDS's link showed 60-200 ms round trips on the LAN,
+# roaming between two APs of one SSID and AP-side DISASSOC_LOW_ACK drops; power save is the first thing to read.
+BR2_PACKAGE_IW=y
+
+# PlayStation: RetroArch with the SwanStation core. RetroArch is what run-retroarch keeps PlayStation on
+# (its core draws with the GPU), and the DDS image had neither RetroArch nor a PS1 core, so the shelf entry
+# could not start at all. Only this core is added: every core in retroarch/cores.in is "default y" under
+# RetroArch, and the systems the others belong to are not in this image (added one at a time).
+BR2_PACKAGE_RETROARCH=y
+BR2_PACKAGE_LIBRETRO_SWANSTATION=y
+BR2_PACKAGE_RGDDS_PS1_SWANSTATION=y
+# BR2_PACKAGE_LIBRETRO_GPSP is not set
+# BR2_PACKAGE_LIBRETRO_BANANAGBA is not set
+# BR2_PACKAGE_LIBRETRO_ARDENS is not set
+# BR2_PACKAGE_LIBRETRO_FCEUMM is not set
+# BR2_PACKAGE_LIBRETRO_BANANANES is not set
+# BR2_PACKAGE_LIBRETRO_SNES9X is not set
+# BR2_PACKAGE_LIBRETRO_BANANASNES is not set
+# BR2_PACKAGE_LIBRETRO_PICODRIVE is not set
+# BR2_PACKAGE_LIBRETRO_VICE is not set
+# BR2_PACKAGE_LIBRETRO_ATARI800 is not set
+# BR2_PACKAGE_LIBRETRO_FUSE is not set
+# BR2_PACKAGE_LIBRETRO_CAP32 is not set
+# BR2_PACKAGE_LIBRETRO_PCSX_REARMED is not set
+BR2_PACKAGE_LIBRETRO_MUPEN64PLUS_NEXT=y
+BR2_PACKAGE_LIBRETRO_DOSBOX_PURE=y
+BR2_PACKAGE_LIBRETRO_PPSSPP=y
+BR2_PACKAGE_LIBRETRO_FLYCAST=y
+BR2_PACKAGE_LIBRETRO_SCUMMVM=y
+# BR2_PACKAGE_LIBRETRO_FAKE08 is not set
+# BR2_PACKAGE_LIBRETRO_TIC80 is not set
+# BR2_PACKAGE_LIBRETRO_RACE is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_WSWAN is not set
+# BR2_PACKAGE_LIBRETRO_HANDY is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_VB is not set
+# BR2_PACKAGE_LIBRETRO_POKEMINI is not set
+# BR2_PACKAGE_LIBRETRO_GW is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_PCE_FAST is not set
+# BR2_PACKAGE_LIBRETRO_STELLA is not set
+# BR2_PACKAGE_LIBRETRO_PROSYSTEM is not set
+# BR2_PACKAGE_LIBRETRO_GEARCOLECO is not set
+# BR2_PACKAGE_LIBRETRO_FREEINTV is not set
+# BR2_PACKAGE_LIBRETRO_VECX is not set
+# BR2_PACKAGE_LIBRETRO_O2EM is not set
+# BR2_PACKAGE_LIBRETRO_FBNEO is not set
+# BR2_PACKAGE_LIBRETRO_VBAM is not set
+# BR2_PACKAGE_LIBRETRO_GEARBOY is not set
+# BR2_PACKAGE_LIBRETRO_NESTOPIA is not set
+# BR2_PACKAGE_LIBRETRO_MESEN is not set
+# BR2_PACKAGE_LIBRETRO_SNES9X2010 is not set
+# BR2_PACKAGE_LIBRETRO_GENESIS_PLUS_GX is not set
+# BR2_PACKAGE_LIBRETRO_GEARSYSTEM is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_NGP is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_LYNX is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_PCE is not set
+# BR2_PACKAGE_LIBRETRO_GEARGRAFX is not set
+# BR2_PACKAGE_LIBRETRO_STELLA2014 is not set
+# BR2_PACKAGE_LIBRETRO_MAME2003_PLUS is not set
+# BR2_PACKAGE_LIBRETRO_FBALPHA2012 is not set
+# BR2_PACKAGE_LIBRETRO_BEETLE_PSX is not set
+# BR2_PACKAGE_LIBRETRO_PARALLEL_N64 is not set
+# BR2_PACKAGE_RETROARCH_GLSL_SHADERS is not set
+# BR2_PACKAGE_LIBRETRO_CHEATS_NDS is not set

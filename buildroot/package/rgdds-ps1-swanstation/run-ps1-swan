@@ -1,0 +1,52 @@
+#!/bin/sh
+# PlayStation on the RG DDS: RetroArch with the SwanStation core (libretro). This image carries no PCSX-ReArmed,
+# so the shared run-ps1 (which needs it) is not used here.
+#
+# The core needs the console's BIOS in RetroArch's system directory (/data/bios: scph5500.bin, scph5501.bin,
+# scph5502.bin or psxonpsx660.bin) and a game (.chd, .cue, .pbp or an .m3u of them).
+#   run-ps1-swan <rom>
+[ -f /usr/lib/libretro/swanstation_libretro.so ] || { echo "SwanStation isn't installed" >&2; exit 1; }
+R=/data/retroarch
+C=SwanStation
+mkdir -p "$R/config/$C"
+
+# Three swapchain images for this core (RetroArch's per-core override, once per card: a value saved from
+# RetroArch's own menu afterwards is kept). With the two images the other systems get (retroarch.cfg, the lowest
+# latency), the KMS context waits for every page flip before the next frame can start, so a frame that misses a
+# vblank takes two instead of one: under vsync the core's frame rate can halve. Three let the next frame render
+# while the last flips, at one frame more latency. The same reasoning as run-ps1's for PCSX-ReArmed.
+#   swan_swapchain <core config> <marker>
+swan_swapchain() {
+    [ -f "$2" ] && return 0
+    grep -q '^ *video_max_swapchain_images *=' "$1" 2>/dev/null || echo 'video_max_swapchain_images = "3"' >> "$1"
+    touch "$2"
+}
+
+# Written once: a card from before gets this image's choices, and a change made in RetroArch's own menu
+# afterwards is kept. Delete the marker to have the defaults written again.
+M=$R/.banana-ps1-swan-1
+if [ ! -f "$M" ]; then
+    # Scaling: a 320x240 PS1 frame is exactly 2x on the RG DDS (640x480); integer scaling keeps the pixels square.
+    printf 'video_scale_integer = "true"\n' > "$R/config/$C/$C.cfg"
+    # The left stick drives the d-pad in games that only know the digital pad (as run-ps1 does for its core).
+    printf 'input_player1_analog_dpad_mode = "1"\n' >> "$R/config/$C/$C.cfg"
+    touch "$M"
+fi
+
+# RetroArch loads this core's own config after its --appendconfig, so a video_monitor_index or a stdin_cmd_enable
+# saved into it (RetroArch's "Save Core Override") would have the last word and send the game onto both panels:
+# those keys are dropped here, so run-retroarch's panel settings always win. Banana's own keys stay.
+CF=$R/config/$C/$C.cfg
+if grep -q -e '^ *video_monitor_index *=' -e '^ *stdin_cmd_enable *=' "$CF" 2>/dev/null; then
+    sed -i -e '/^ *video_monitor_index *=/d' -e '/^ *stdin_cmd_enable *=/d' "$CF"
+fi
+swan_swapchain "$CF" "$R/.banana-ps1-swan-swapchain-1"
+
+# The picture's turn is run-retroarch's (banana-turnshim.so), as for every other core. Images before it saved a
+# video_rotation here, which would turn the picture a second time.
+sed -i '/^ *video_rotation *=/d' "$CF"
+
+# No core options are written: SwanStation's own defaults are used (its renderer picks what this RetroArch
+# offers), so nothing here can name an option the core does not have.
+
+exec /usr/libexec/banana/run-retroarch swanstation "$1"

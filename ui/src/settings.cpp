@@ -1,3 +1,4 @@
+#include "board.h"
 #include "settings_storage.h"
 #include <ctime>
 #include "settings.h"
@@ -165,11 +166,10 @@ namespace banana
 	static std::vector<std::string> readListFile(const std::string& path) { return bsync::readListLines(path); }
 	static bool writeListFile(const std::string& path, const std::string& header, const std::vector<std::string>& lines) { return bsync::writeListLines(path, header, lines); }
 
-	// the handheld (/etc/banana/board: rgds, rgds-plus); BANANA_BOARD stands in for it in the host tests
+	// the handheld (rgds, rgds-plus); BANANA_BOARD stands in for it in the host tests, universal resolves via DT/cmdline
 	static std::string board_()
 	{
-		if (const char* b = getenv("BANANA_BOARD")) return b;
-		return readLine("/etc/banana/board");
+		return banana::detectBoard();
 	}
 
 	// a program in the background, not waited for (Wi-Fi coming up takes seconds)
@@ -264,6 +264,8 @@ namespace banana
 		btTool = btt ? btt : "/usr/libexec/banana/bluetooth";
 		const char* up = getenv("BANANA_UPDATE");	// (the test: the repo's script, pointed at a test feed)
 		updateTool = up ? up : "/usr/libexec/banana/update";
+		const char* az = getenv("BANANA_RUN_AZAHAR");	// (the test's stand-in)
+		azaharTool = az ? az : "/usr/libexec/banana/run-azahar";
 		const char* run = getenv("BANANA_RUN");
 		runDir = run ? run : "/run/banana";
 		const char* bl = getenv("BANANA_BACKLIGHT");	// (the test's stand-in for /sys/class/backlight)
@@ -280,6 +282,13 @@ namespace banana
 		std::string v = applyTheme(value, getConfValue(data + "/settings.conf", "accent", "yellow"));
 		bool l = v == "light";
 		light = l;
+		if (homeLook != (value == "grid"))
+		{
+			homeLook = value == "grid";
+			chRow = -1;
+			place3ds();
+			if (!groups.empty()) top = std::max(sel - listRows() + 1, std::min(top, sel));	// (another number of rows in view)
+		}
 		// the boxes, texts and icons drawn again only for another look (theme, accent, a theme file changed): every
 		// Start press comes here, and drawing them all anew made each Settings open ~80 ms slower on the RG DS
 		std::string look = v + "|" + value + "|" + std::to_string(rnds::accentTextMode);
@@ -522,7 +531,18 @@ namespace banana
 		return sig;
 	}
 
-	static const char* BACKLIGHT[2] = { "backlight1", "backlight0" };
+	// the panels' backlights: the RG DS names them by panel index, the RG DDS by screen (backlight-top/-bottom)
+	static const char* backlightName(const std::string& dir, int i)
+	{
+		static std::string names[2];
+		if (names[0].empty())
+		{
+			const bool dds = access((dir + "/backlight-top").c_str(), F_OK) == 0;
+			names[0] = dds ? "backlight-top" : "backlight1";
+			names[1] = dds ? "backlight-bottom" : "backlight0";
+		}
+		return names[i].c_str();
+	}
 	static int backlightPair(const std::string& path, int i)
 	{
 		int t = 0, b = 0;
@@ -604,6 +624,21 @@ namespace banana
 				{ "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" }, { "100", "200", "300", "400", "500", "600", "700", "800", "900", "1000" }, Item::BRIGHTNESS);
 			add(SC, "picture", "Bottom brightness", "How bright the bottom screen is. F + volume changes both screens, in games too.", "", "bottom",
 				{ "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" }, { "100", "200", "300", "400", "500", "600", "700", "800", "900", "1000" }, Item::BRIGHTNESS);
+			if (board_() == "rgdds")
+			{
+				// (run-azahar hands it to Azahar RF, whose in-game menu writes the same key)
+				std::vector<std::string> names = { "Off" }, values = { "off" }, hints = { "The picture goes to the screens as it is." };
+				for (int s = 10; s <= 120; s += 10)
+				{
+					values.push_back(std::to_string(s));
+					names.push_back(values.back() + "%");
+					hints.push_back(s < 50 ? "A light touch." : s == 50 ? "Recommended: start here, then adjust to your screens."
+						: s <= 80 ? "Stronger, for a screen that still smears." : "Very strong. Moving edges may glow.");
+				}
+				add(SC, "picture", "Less ghosting", "Sharpens what moves, as these screens change slowly. For now in 3DS games with the Vulkan renderer.", menu, "ghosting",
+					names, values);
+				hint(hints);
+			}
 			add(SC, "picture", "Screen colours", "", "", "colors", {}, {}, Item::PAGE);
 		}
 		add(D, "music", "Sound", "The volume, the menu's sounds and the speakers' EQ.", "", "sound_page", {}, {}, Item::PAGE);
@@ -615,6 +650,16 @@ namespace banana
 			add(SO, "music", "Menu sounds", "The menu's clicks, and the cartridge sound when a game starts.", menu, "sounds",
 				{ "Normal", "Quiet", "Off" }, { "on", "quiet", "off" });
 			hint({ "The menu plays its sounds.", "The menu's sounds, softer than the games.", "The menu is silent. Games keep their sound." });
+			if (board_() == "rgdds")
+			{
+				add(SO, "music", "Menu music", "A quiet tune in the Home Menu theme. It stops for games and sleep.", menu, "menu_music",
+					{ "Off", "Slow Peel", "Under the Leaves", "Pocket Sunshine" }, { "off", "slow-peel", "under-the-leaves", "pocket-sunshine" });
+				hint({ "No music.", "Slow and warm.", "Calm and airy.", "Bright and playful." });
+				add(SO, "music", "Music volume", "Changes only the menu music. Games and menu sounds stay as they are.", menu, "menu_music_volume",
+					{ "Very quiet", "Quiet", "Normal", "Loud" }, { "lowest", "quiet", "normal", "loud" });
+				add(SO, "music", "Vibration", "A light tap when an icon is picked up or put down on the home menu.", menu, "menu_vibration",
+					{ "On", "Off" }, { "on", "off" });
+			}
 			add(SO, "music", "Speaker EQ", "Evens out the speakers. Headphones stay as they are.", "", "speaker_eq_page", {}, {}, Item::PAGE);
 		}
 		add(D, "picture", "Home row", "Which systems are on it, where the apps go, and whether it goes round.", "", "home_row", {}, {}, Item::PAGE);
@@ -792,6 +837,74 @@ namespace banana
 		items.back().hints = { "BananaFront for the systems tested on it, RetroArch for the rest.", "BananaOS's own: lighter on the battery and quicker to start, with RetroArch's saves and settings.", "Always RetroArch, with its own menu and Core Downloader." };
 		add(O, "gamepad", "Second screen", "What the other screen shows while a game plays.", "", "ra_second", {}, {}, Item::PAGE);
 		add(O, "picture", "Picture & sound", "Shader, screen border, VSync and audio latency for RetroArch games.", "", "ra_picture", {}, {}, Item::PAGE);
+		if (access(azaharTool.c_str(), X_OK) == 0)
+		{
+			// Azahar RF's settings, in their own file: run-azahar hands them over with the game's own values on top. A row
+			// never touched isn't in the file, and Azahar's own configuration keeps deciding it
+			const std::string conf = data + "/3ds.conf";
+			const char* T = "Nintendo 3DS";
+			add(O, "3ds", "Nintendo 3DS", "3DS games' own settings: picture, speed, sound and buttons. The menu in a game has the quick ones.", "", "n3ds", {}, {}, Item::PAGE);
+			auto row = [&](const char* icon, const char* label, const char* help, const char* key, const char* def,
+				std::vector<std::string> names, std::vector<std::string> values, std::vector<std::string> hints)
+			{
+				add(T, icon, label, help, conf, key, names, values);
+				items.back().def = def;
+				items.back().hints = hints;
+			};
+			const std::vector<std::string> onOff = { "On", "Off" }, onOffV = { "on", "off" };
+			row("picture", "Renderer", "What draws 3DS games. Needs a restart of the game.", "renderer", "vulkan",
+				{ "Vulkan", "OpenGL" }, { "vulkan", "opengl" },
+				{ "Fastest here, and lighter on memory.", "For a game Vulkan draws wrong. Slower." });
+			row("picture", "Vulkan driver", "The graphics driver under Vulkan. Needs a restart of the game.", "driver", "a22",
+				{ "Turnip A22", "System Turnip" }, { "a22", "system" },
+				{ "Made for this console's graphics chip.", "The driver Azahar RF finds by itself." });
+			row("picture", "Resolution", "How finely 3DS games are drawn. The screens are exactly 3x.", "resolution", "2",
+				{ "1x", "1.5x", "2x", "2.5x", "3x", "4x", "5x", "6x" }, { "1", "1.5", "2", "2.5", "3", "4", "5", "6" },
+				{ "As a 3DS draws. Lightest on the battery.", "A little finer than a 3DS.", "Clear, with speed to spare.", "Between 2x and 3x.",
+				  "One dot per dot of these screens.", "Finer than the screens: smoother edges. Some games may stutter.", "Smoother edges still. Heavy.", "The smoothest edges. Very heavy." });
+			row("picture", "Texture filter", "Smooths the games' own pictures.", "texture_filter", "none",
+				{ "Off", "Bicubic", "ScaleForce", "xBRZ", "MMPX" }, { "none", "bicubic", "scaleforce", "xbrz", "mmpx" },
+				{ "As the game has them.", "Soft.", "Smooth, with sharper edges.", "Rounded edges, for drawn art.", "Sharp, for pixel art." });
+			row("picture", "Screens", "Which 3DS screen is on which panel.", "screens", "normal",
+				{ "As on a 3DS", "Swapped" }, { "normal", "swapped" },
+				{ "The top screen on top.", "The touch screen on top, the other below." });
+			row("gear", "Performance", "How hard the processor and graphics chip work in 3DS games.", "performance", "superdrastic",
+				{ "Battery saver", "Balanced", "Steady", "Full speed", "Maximum" }, { "powersave", "balanced", "steady", "superdrastic", "performance" },
+				{ "Lower speeds only. For light games.", "Speeds up as needed. Some games stutter.", "Never drops to the slowest speeds.",
+				  "The processor at full speed, the graphics chip as needed.", "Both at full speed. Hottest, and hardest on the battery." });
+			row("gear", "3DS CPU speed", "The speed of the 3DS's own processor. Some games break when it isn't 100%.", "cpu_clock", "100",
+				{ "50%", "75%", "100%", "125%", "150%", "200%" }, { "50", "75", "100", "125", "150", "200" },
+				{ "Lighter to run. Games may slow down.", "A little lighter to run.", "As on a 3DS.", "Can steady a game that slowed down on a 3DS.", "Heavier to run.", "Heaviest to run." });
+			row("gear", "Shader cache", "Keeps compiled shaders on the card. Needs a restart of the game.", "disk_shader_cache", "on",
+				onOff, onOffV, { "Less stutter the next time.", "Compiles them each time." });
+			row("gear", "Background shaders", "Compiles shaders while the game runs on, in Vulkan. Needs a restart of the game.", "async_shaders", "off",
+				onOff, onOffV, { "Less stutter, but things can appear late.", "Everything shows at once, with a short stop." });
+			{
+				std::vector<std::string> names, values;
+				for (int v = 0; v <= 100; v += 10) { names.push_back(std::to_string(v) + "%"); values.push_back(std::to_string(v)); }
+				row("music", "3DS volume", "How loud 3DS games are, under the console's own volume.", "volume", "100", names, values, {});
+			}
+			row("music", "Audio stretching", "What the sound does when a game runs slow.", "audio_stretching", "on",
+				onOff, onOffV, { "Stretches it, so it doesn't crackle.", "Leaves it as it is: less delay, but it can crackle." });
+			row("music", "Real-time audio", "Keeps music at its speed when a game slows down.", "realtime_audio", "off",
+				onOff, onOffV, { "The sound keeps its speed. A few games can break.", "The sound follows the game." });
+			add(T, "gamepad", "3DS buttons", "Which button presses what in 3DS games.", "", "n3ds_buttons", {}, {}, Item::PAGE);
+			add(T, "gear", "Clear shader cache", "Deletes compiled shaders. Games stutter until they are back. Saves stay. Press A twice.",
+				"", "3ds-clear-shaders", { "" }, { "" }, Item::ACTION);
+			add(T, "3ds", "Reset 3DS settings", "Restores these settings and the buttons. Saves and games' own settings stay. Press A twice.",
+				"", "3ds-reset", { "" }, { "" }, Item::ACTION);
+			for (const char* b : { "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Start", "Select" })
+			{
+				std::string key = b;
+				for (char& c : key) c = (char)tolower(c);
+				add("3DS buttons", "gamepad", (std::string("3DS ") + b).c_str(), "The button here that presses it. Needs a restart of the game.", conf, ("button_" + key).c_str(),
+					{ "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "None" },
+					{ "a", "b", "x", "y", "l", "r", "zl", "zr", "l3", "r3", "start", "select", "none" });
+				items.back().def = key;
+			}
+			add("3DS buttons", "gamepad", "Sticks", "Which stick is the Circle Pad. Needs a restart of the game.", conf, "sticks", { "Normal", "Swapped" }, { "normal", "swapped" });
+			items.back().hints = { "Left: Circle Pad. Right: C-Stick.", "Right: Circle Pad. Left: C-Stick." };
+		}
 		{
 			const char* SS = "Second screen";
 			add(SS, "gamepad", "Second screen", "What the other screen shows while a game plays. A Commodore 64 or ZX Spectrum game also gets a touch keyboard there: put the game on the top screen.",
@@ -989,7 +1102,7 @@ namespace banana
 			items.back().hints = { "The name and password below, for SMB and SFTP. Windows needs one.", "Anyone on the network, and no SFTP. Only on a network you trust." };
 			add(FS, "phone", "Sharing name and password", "", "", "share_account", {}, {}, Item::PAGE);
 			add(FS, "phone", "SSH", "A shell on the handheld from a computer, over Wi-Fi.", menu, "ssh", { "Off", "On" }, { "off", "on" });
-			items.back().hints = { "Off.", "On: ssh root@<address>." };
+			items.back().hints = { "Off.", board_() == "rgdds" ? "On: ssh -p 2222 root@<address>." : "On: ssh root@<address>." };
 		}
 		add(W, "phone", "Home server", "Your saves synced, and your games, from your own RomM or Romhost server.",
 			"", "homesync", {}, {}, Item::PAGE);
@@ -1274,13 +1387,13 @@ namespace banana
 			// (what runs the games first, as in Other systems)
 			{ "Nintendo DS", { "Emulator", "Buttons", "Quick resume", "DS language", "DS name", "Emulator configurations" } },
 			{ "Emulator configurations", { "SuperDrastic", "BananaDS" } },
-			{ "Other systems", { "Frontend", "Screen", "Second screen", "Picture & sound", "Quick resume", "RetroAchievements", "Per system configurations", "Open RetroArch", "Reset RetroArch" } },
+			{ "Other systems", { "Nintendo 3DS", "Frontend", "Screen", "Second screen", "Picture & sound", "Quick resume", "RetroAchievements", "Per system configurations", "Open RetroArch", "Reset RetroArch" } },
 			// (the menu's own look first, then the screens and the sound)
 			{ "Look & sound", { "Theme", "Theme options", "Home row", "Scrape artworks", "Screens", "Sound", "Clock", "Date", "Battery", "Boot animation" } },
 			{ "Home row", { "Shown systems", "Arcade systems", "Apps", "Endless row" } },
 			{ "Theme options", { "Accent colour", "Text on accent", "Game pictures", "Motion", "Reset theme options" } },
-			{ "Screens", { "Top brightness", "Bottom brightness", "Screen colours" } },
-			{ "Sound", { "Volume", "Menu sounds", "Speaker EQ" } },
+			{ "Screens", { "Top brightness", "Bottom brightness", "Less ghosting", "Screen colours" } },
+			{ "Sound", { "Volume", "Menu sounds", "Menu music", "Music volume", "Vibration", "Speaker EQ" } },
 			{ "Network", { "Wi-Fi", "Bluetooth", "File sharing", "Home server", "Network" } },
 			{ "Sleep & power", { "Sleep when idle", "Closing the lid", "Dim when idle", "Power off after sleeping", "Waking up", "LEDs" } },
 			// (the two rows main gained since: the RetroAchievements account and Apps in play time)
@@ -1306,6 +1419,32 @@ namespace banana
 			const int ra = rank[a.section], rb = rank[b.section];
 			return ra != rb ? ra < rb : place(a.section, a.label) < place(b.section, b.label);
 		});
+		place3ds();
+	}
+
+	// the Nintendo 3DS page's row: first in Nintendo DS in the Home Menu look (shown as DS & 3DS), else first in Other
+	// systems. Those are the first two sections, so the rows after them (Theme, which brings this about) stay in place
+	void Settings::place3ds()
+	{
+		const std::string to = homeLook ? "Nintendo DS" : "Other systems";
+		auto row = std::find_if(items.begin(), items.end(), [](const Item& i) { return i.key == "n3ds"; });
+		if (row == items.end() || row->section == to) return;
+		auto first = std::find_if(items.begin(), items.end(), [&](const Item& i) { return i.section == to; });
+		if (first == items.end()) return;
+		row->section = to;
+		const int from = (int)(row - items.begin()), at = (int)(first - items.begin());
+		if (at < from)
+		{
+			std::rotate(first, row, row + 1);
+			if (sel == from) sel = at;
+			else if (sel >= at && sel < from) sel++;
+		}
+		else
+		{
+			std::rotate(row, row + 1, first);
+			if (sel == from) sel = at - 1;
+			else if (sel > from && sel < at) sel--;
+		}
 	}
 
 	void Settings::load(Item& it)
@@ -1324,6 +1463,7 @@ namespace banana
 			// next time Settings opens (the list was made once, when banana-ui started)
 			it.names = { "Dark", "Light", "Carts" }; it.values = { "dark", "light", "carts" };
 			for (auto& t : userThemes()) { it.names.push_back(t.name); it.values.push_back(t.value); }
+			if (homeTheme || getConfValue(it.file, "theme", "") == "grid") { it.names.insert(it.names.begin(), "Home Menu"); it.values.insert(it.values.begin(), "grid"); }
 		}
 		if (it.key == "DSFLIP_SHADER" || it.key == "kms.shader")
 			shaderChoices(data, it.names, it.values);
@@ -1355,7 +1495,7 @@ namespace banana
 			int i = it.key == "bottom" ? 1 : 0, pm = backlightPair(runDir + "/dim", i);	// (dimmed now: the level before)
 			if (pm <= 0)
 			{
-				std::string b = backlightDir + "/" + BACKLIGHT[i];
+				std::string b = backlightDir + "/" + backlightName(backlightDir, i);
 				int max = atoi(readLine(b + "/max_brightness").c_str()), cur = atoi(readLine(b + "/brightness").c_str());
 				if (max > 0 && cur > 0) pm = (cur * 1000 + max / 2) / max;
 			}
@@ -1532,7 +1672,7 @@ namespace banana
 	void Settings::toRow(const std::string& key)
 	{
 		for (int i = 0; i < (int)items.size(); i++) if (items[i].key == key) sel = i;
-		top = std::max(groupStart(groupOf(sel)), sel - ROWS + 1);
+		top = std::max(groupStart(groupOf(sel)), sel - listRows() + 1);
 		armed = -1;
 	}
 
@@ -1570,6 +1710,7 @@ namespace banana
 	void Settings::close()
 	{
 		mOpen = false;
+		chRow = -1;
 		page = LIST;
 		wizard = false;
 		closeBshare();
@@ -1592,12 +1733,14 @@ namespace banana
 	}
 	void Settings::open()
 	{
+		returnTo.clear();
 		// a core downloaded (or deleted) in RetroArch since the rows were made: a system's emulator row comes or goes
 		if (coreSignature() != coreSig) { items.clear(); groups.clear(); build(); sel = 0; top = 0; }
 		if (groups.empty())
 			for (auto& it : items)
 				if (std::find(groups.begin(), groups.end(), it.section) == groups.end()) groups.push_back(it.section);
 		inGroups = true;
+		chRow = -1;
 		devOn = getConfValue(data + "/settings.conf", "developer", "off") == "on";
 		aboutTaps = 0;
 		if (!devOn && (items[sel].key == "developer" || items[sel].section == "Developer options")) sel = 0;
@@ -1631,14 +1774,14 @@ namespace banana
 		if (it.kind == Item::BRIGHTNESS)
 		{
 			int pm = atoi(v.c_str()), i = it.key == "bottom" ? 1 : 0;
-			std::string b = backlightDir + "/" + BACKLIGHT[i];
+			std::string b = backlightDir + "/" + backlightName(backlightDir, i);
 			int max = atoi(readLine(b + "/max_brightness").c_str());
 			if (max > 0) std::ofstream(b + "/brightness") << std::max(1, (max * pm + 500) / 1000) << "\n";
 			// both panels' levels kept for bananad to restore at boot: this one changed, the other as it was
 			int other = backlightPair(data + "/backlight", 1 - i);
 			if (other <= 0)
 			{
-				std::string o = backlightDir + "/" + BACKLIGHT[1 - i];
+				std::string o = backlightDir + "/" + backlightName(backlightDir, 1 - i);
 				int omax = atoi(readLine(o + "/max_brightness").c_str());
 				other = omax > 0 ? (atoi(readLine(o + "/brightness").c_str()) * 1000 + omax / 2) / omax : pm;
 			}
@@ -1725,6 +1868,8 @@ namespace banana
 					{ "ra_second", "Second screen", "retroarch_panel" },
 				{ "ra_picture", "Picture & sound" },	// (a submenu: its shader's "Off" is not the page's state)
 				{ "ra_systems", "Per system configurations" },
+				{ "n3ds", "Nintendo 3DS" },
+				{ "n3ds_buttons", "3DS buttons" },
 				{ "net_bt", "Bluetooth", "bluetooth" },
 				{ "net_share", "File sharing", "share" },
 				{ "sys_updates", "Updates" },
@@ -1761,7 +1906,7 @@ namespace banana
 		return nullptr;
 	}
 
-	Settings::Result Settings::change(int dir)
+	Settings::Result Settings::change(int dir, int to)
 	{
 		Item& it = items[sel];
 		if (it.key == "about" && dir > 0 && !devOn)
@@ -1790,7 +1935,13 @@ namespace banana
 			if (it.key == "ds_name") { startEntry(ENTRY_DS_NAME, "The DS's name", "10 characters at most", LIST, dsName()); return MOVED; }
 			if (it.key == "ra_account") { startEntry(ENTRY_RA_USER, "RetroAchievements", "Account name", LIST, account("ra_user")); return MOVED; }
 			if (it.key == "bt_devices") { openBluetooth(); return MOVED; }
-			if (const Subpage* s = subpageFrom(it.key)) { message.clear(); openSection(s->section); return MOVED; }
+			if (const Subpage* s = subpageFrom(it.key))
+			{
+				message.clear();
+				returnTo[it.key] = { sel, top };
+				openSection(s->section);
+				return MOVED;
+			}
 			if (it.key == "hs_server")
 			{
 				// (a pairing under way: its screen. Paired with RomM: its form on the paired address, for Check certificate
@@ -1821,7 +1972,7 @@ namespace banana
 				devOn = false;
 				setConfValue(data + "/settings.conf", "developer", "off");
 				for (size_t i = 0; i < items.size(); i++) if (items[i].key == "about") sel = (int)i;
-				top = std::max(groupStart(groupOf(sel)), sel - ROWS + 1);
+				top = std::max(groupStart(groupOf(sel)), sel - listRows() + 1);
 				toast("Developer options hidden", "A seven times on System > About brings them back.", 0x6ad07a, 1, 4000);
 				return MOVED;
 			}
@@ -1873,6 +2024,22 @@ namespace banana
 					: out.empty() ? "Couldn't reset: the card may be read-only." : out;
 				return CHANGED;
 			}
+			if (it.key == "3ds-reset")
+			{
+				armed = -1;
+				const std::string key = it.key;
+				const bool ok = reset3ds();
+				for (auto& x : items) load(x);
+				message = ok ? "Back to Banana's settings." : "Couldn't reset: the card may be read-only.";
+				return CHANGED;
+			}
+			if (it.key == "3ds-clear-shaders")
+			{
+				armed = -1;
+				FILE* p = popen((gamesync::shellQuote(azaharTool) + " --clear-shaders 2>&1").c_str(), "r");
+				message = p && pclose(p) == 0 ? "The shader cache is empty." : "Couldn't clear it: the card may be read-only.";
+				return MOVED;
+			}
 			if (it.key == "ra_reset")
 			{
 				armed = -1;
@@ -1919,7 +2086,7 @@ namespace banana
 			return it.key == "reboot" ? REBOOT : POWEROFF;
 		}
 		int n = (int)it.values.size();
-		int at = it.at + dir;
+		int at = to >= 0 ? to : it.at + dir;
 		if (it.key == "language" && n > 1)
 		{
 			// a list of the languages (renderLangPick), not one step left or right; the one taken is asked first, in both
@@ -1967,14 +2134,33 @@ namespace banana
 		return CHANGED;
 	}
 
+	// every 3DS setting at its default, written out (a row left out would be Azahar's own configuration's); false when
+	// the card didn't take it
+	bool Settings::reset3ds()
+	{
+		const std::string conf = data + "/3ds.conf";
+		bool ok = true;
+		for (const Item& it : items)
+			if (it.file == conf)
+			{
+				const std::string def = it.def.empty() ? it.values[0] : it.def;
+				setConfValue(conf, it.key, def);
+				ok &= getConfValue(conf, it.key, "") == def;
+			}
+		return ok;
+	}
+
 	Settings::Result Settings::resetApply(bool emulator)
 	{
 		const std::string menu = data + "/settings.conf";
 		std::string beforeTheme = getConfValue(menu, "theme", "dark");
 		std::string beforeAccent = getConfValue(menu, "accent", "yellow");
+		const int oldStart = groupStart(groupOf(sel));
+		const int oldOffset = std::max(0, top - oldStart);
 
 		resetSettings(data, emulator ? ResetScope::Emulator : ResetScope::System);
 		if (!emulator) speakereq::applySaved(data, eqShare());	// (its keys are back to theirs)
+		if (emulator) reset3ds();
 
 		if (!emulator)
 		{
@@ -2015,7 +2201,10 @@ namespace banana
 		const std::string action = emulator ? "reset_emulator" : "reset_system";
 		sel = 0;
 		for (size_t i = 0; i < items.size(); i++) if (items[i].key == action) { sel = (int)i; break; }
-		top = std::max(0, std::min(sel, std::max(0, groupEnd(groupOf(sel)) - ROWS)));
+		int b = groupStart(groupOf(sel)), e = groupEnd(groupOf(sel));
+		top = std::max(b, std::min(b + oldOffset, std::max(b, e - listRows())));
+		if (sel < top) top = sel;
+		if (sel >= top + listRows()) top = sel - listRows() + 1;
 		armed = -1;
 
 		toast(emulator ? "Emulator settings reset" : "System settings reset",
@@ -2049,6 +2238,7 @@ namespace banana
 		if (page == PICKGAMES) return pressPickGames(k);
 		if (page == PIN) return pressPin(k);
 		if (page == KIDGAMES) return pressKidGames(k);
+		if (choosing()) return pressChoices(k);
 		if (page == FILES) return pressFiles(k);
 		if (page == SAVES) return pressSaves(k);
 		if (page == TEXT) return pressText(k);
@@ -2067,7 +2257,7 @@ namespace banana
 			sel = b + (sel - b + (k == Key::UP ? -1 : 1) + n) % n;
 			armed = -1;
 			if (sel < top) top = sel;
-			if (sel >= top + ROWS) top = sel - ROWS + 1;
+			if (sel >= top + listRows()) top = sel - listRows() + 1;
 			if (items[sel].kind == Item::INFO) refreshInfo();
 			return MOVED;
 		}
@@ -2075,12 +2265,12 @@ namespace banana
 		{
 			// a page of the group's list at a time (the rows in view), stopping at its first and last rows (the groups
 			// are B's grid; L/R went to the next group's list, one more thing the list didn't say)
-			int to = std::min(e - 1, std::max(b, sel + (k == Key::R ? ROWS : -ROWS)));
+			int to = std::min(e - 1, std::max(b, sel + (k == Key::R ? listRows() : -listRows())));
 			if (to == sel) return NONE;
 			sel = to;
 			armed = -1;
 			if (sel < top) top = sel;
-			if (sel >= top + ROWS) top = sel - ROWS + 1;
+			if (sel >= top + listRows()) top = sel - listRows() + 1;
 			if (items[sel].kind == Item::INFO) refreshInfo();
 			return MOVED;
 		}
@@ -2088,13 +2278,22 @@ namespace banana
 		// an action (Restart, Shut down, Reset...) by A alone: RIGHT repeats while held, and its repeat was the second press
 		// (and Box art's and Sync now's rows: RIGHT on them started the downloads, a held RIGHT included)
 		case Key::RIGHT: return items[sel].kind == Item::ACTION || items[sel].key == "scrape" || items[sel].key == "hs_sync" ? NONE : change(1);
-		case Key::A: if (items[sel].key == "theme") { openThemes(); return MOVED; } return change(1);	// (the gallery)
+		case Key::A:
+			if (items[sel].key == "theme") { openThemes(); return MOVED; }	// (the gallery)
+			if (opensChoices(items[sel])) { chRow = sel; chAt = items[sel].at; chTop = 0; armed = -1; return MOVED; }
+			return change(1);
 		case Key::B:
 			if (const Subpage* s = subpageOf(groups[g]))	// a subpage: back to the row that opened it
 			{
 				message.clear();
+				sel = groupStart(g);
 				for (size_t i = 0; i < items.size(); i++) if (items[i].key == s->key) sel = (int)i;
-				top = std::max(groupStart(groupOf(sel)), sel - ROWS + 1);
+				int b = groupStart(groupOf(sel)), e = groupEnd(groupOf(sel));
+				auto back = returnTo.find(s->key);
+				if (back != returnTo.end())
+					top = std::max(b, std::min(back->second.second, std::max(b, e - listRows())));
+				else
+					top = std::max(b, sel - listRows() + 1);
 				armed = -1;
 				return MOVED;
 			}
@@ -2133,6 +2332,7 @@ namespace banana
 	}
 	void Settings::openSection(const std::string& section)
 	{
+		chRow = -1;
 		if (!mOpen) open();
 		for (int g = 0; g < (int)groups.size(); g++)
 			if (groups[g] == section)
@@ -2344,6 +2544,7 @@ namespace banana
 			}
 			return NONE;
 		}
+		if (homeLook && page == LIST) return touchGrid(cy);
 		if (inGroups)
 		{
 			if (downY >= 418 && downY <= 466) return pressGroups(downX < 220 ? Key::B : downX < 420 ? Key::Y : Key::A);
@@ -2499,9 +2700,10 @@ namespace banana
 				if (wall) c.tex = be->upload(*wall, false);
 				it = put(kb, c, wall ? *wall : rnds::Bitmap());
 			}
+			// (the picture is the frame's, as the panels' blurred pieces are: a wider screen's sides in the colour)
 			const Cached& c = keep(it);
+			if (!c.tex || dw > sw) be->fill((float)dx, 0, (float)dw, (float)sh, pal(light).screenBg);
 			if (c.tex) be->draw(c.tex, 0, 0, (float)c.tex->w, (float)c.tex->h, Color(1, 1, 1, 1));
-			else be->fill(0, 0, (float)sw, (float)sh, pal(light).screenBg);
 			return true;
 		}
 		if (pick || key)
@@ -2578,6 +2780,9 @@ namespace banana
 
 	void Settings::box(const std::string& kind, bool on, float x, float y, float w, float h)
 	{
+		if (homeLook && kind == "screen" && x == 0 && w == 640) { backdrop(); return; }
+		if (homeLook && kind == "bubble" && x == 18 && y == 14 && w == 604) return;	// (a page's name stands on the ground itself)
+		if (kind == "screen" && x == 0 && w == 640) screenSpan(x, w);	// a screen's background: all of a wider one
 		if (glassLook.blur > 0 && glassBox(kind, on, x, y, w, h)) return;
 		SPal p = pal(light);
 		int dw = (int)std::lround(X(w)), dh = (int)std::lround(X(h));
@@ -2647,6 +2852,23 @@ namespace banana
 					c.bg = Color::hex(kind == "hero" ? 0x191a1f : 0x1f2126);
 					c.border = hair;
 					c.borderColor = on ? p.pick : Color(1, 1, 1, kind == "osd" ? 0.5f : 0.08f);
+				}
+				st = c;
+			}
+			if (homeLook && kind.compare(0, 8, "timeleft") != 0)
+			{
+				// the home menu's plates: flat, a cream border, a hard shadow
+				rnds::BoxStyle c;
+				if (kind == "screen") c.bg = Color::hex(0x17161c);
+				else if (kind == "kbd") { c.radius = X(6); c.bg = p.kbdBg; }
+				else
+				{
+					const bool hero = kind == "hero", small = kind == "face" || kind == "osd";
+					c.radius = X(hero ? 14 : 10); c.border = std::max(2.0f, std::round(X(hero ? 4 : 3)));
+					c.borderColor = Color::hex(0xe8e2d3);
+					c.bg = kind == "pick" ? p.pick : Color::hex(hero || small ? 0x1d1b24 : 0x24212c);
+					const float d = std::round(X(hero ? 6 : 3));
+					if (kind != "osd") c.shadows = { outer(d, d, Color::hex(0x0e0d12)) };
 				}
 				st = c;
 			}
@@ -3061,6 +3283,91 @@ namespace banana
 		aMoving = animating();
 	}
 
+	// what a group is for, in a line
+	std::string Settings::groupAbout(int g0)
+	{
+		static const std::pair<const char*, const char*> ABOUT[] = {
+			{ "Look & sound", "Which systems show, the theme, games artworks, brightness, volume and sounds." },
+			{ "Sleep & power", "When the handheld dims, sleeps and turns off, the lid and the LEDs." },
+			{ "Nintendo DS", "The DS emulator, and how DS games look, sound and run." },
+			{ "Other systems", "RetroArch's games: the game panel, achievements, shaders and sound." },
+			{ "Network", "Wi-Fi, Bluetooth, file sharing and your home server." },
+			{ "System", "Language, time zone, updates, the second card, hotkeys and resets." },
+		};
+		// (named after BananaFront or RetroArch there: the line says what is in it)
+		if (homeLook && groups[g0] == "Other systems") return "How games from other consoles run: the game panel, achievements, shaders and sound.";
+		if (homeLook && groups[g0] == "Nintendo DS" && itemByKey("n3ds")) return "The DS emulator, and how DS games run. 3DS games have a page of their own.";
+		std::string about;
+		for (auto& a : ABOUT) if (groups[g0] == a.first) about = a.second;
+		if (about.empty())	// (a group without a line: its rows' names)
+		{
+			for (int i = groupStart(g0); i < groupEnd(g0); i++) about += (about.empty() ? "" : ", ") + lang::tr(items[i].label);
+			about += ".";
+		}
+		return about;
+	}
+
+	// what a row says on its right; nameValue: it is a name (a network, the DS), shown as it is
+	std::string Settings::rowValue(int i, bool& nameValue)
+	{
+		const Item& it = items[i];
+		std::string v;
+		nameValue = false;
+		if (it.kind == Item::CHOICE || it.kind == Item::BRIGHTNESS || it.kind == Item::VOLUME) v = it.names[it.at];
+		else if (it.kind == Item::ACTION) v = armed == i ? "Press A again" : "";
+		else if (it.kind == Item::INFO && !it.mirror.empty())	// (a hotkeys page's L2 to R3: its Buttons row's job now)
+		{
+			if (const Item* b = itemByKey(it.mirror); b && b->at < (int)b->names.size()) v = b->names[b->at];
+		}
+		else if (it.kind == Item::INFO) v = it.key == "hk" && !it.names.empty() ? it.names[0] : "";	// (Hotkeys: what it does)
+		// a page's row: Network the network it is on; Update the packages waiting on the card; the others nothing
+		else if (it.kind == Item::PAGE && it.key == "art_systems")	// how many systems get artworks
+		{
+			int on = 0, all = 0;
+			for (const Item& s : items) if (s.section == "Artwork systems") { all++; if (s.at == 0) on++; }
+			v = on == all ? "All" : std::to_string(on) + " of " + std::to_string(all);
+		}
+		else if (it.kind == Item::PAGE && it.key == "nds_emus")	// the DS emulator in use
+		{
+			const Item* e = itemByKey("nds_emulator");
+			if (e && e->at < (int)e->names.size()) v = e->names[e->at];
+		}
+		else if (it.kind == Item::PAGE && (it.key == "nds_emu_sd" || it.key == "nds_emu_bds"))	// the one in use
+		{
+			const Item* e = itemByKey("nds_emulator");
+			bool bds = e && e->at < (int)e->values.size() && e->values[e->at] == "bananads";
+			if (bds == (it.key == "nds_emu_bds")) v = "In use";
+		}
+		else if (it.kind == Item::PAGE && it.key == "network") { AsNamed named(*this, wstat.connected); v = wstat.connected ? fit(wstat.ssid, true, 19, 300) : (wifiOn() ? "Choose" : ""); nameValue = wstat.connected; }
+		else if (it.kind == Item::PAGE && it.key == "bt_devices") v = btRow();
+		else if (it.kind == Item::PAGE && (it.key == "update" || it.key == "sys_updates")) v = updatesWaiting(updatesDir, runDir, version);	// (and on its page's row)
+		else if (it.kind == Item::PAGE && it.key == "share_account") v = fit(shareUser(), true, 19, 300);
+		else if (it.kind == Item::PAGE && it.key == "igdb_account") v = account("igdb_client_id").empty() || account("igdb_client_secret").empty() ? "Not set" : "Set";
+		else if (it.kind == Item::PAGE && it.key == "ds_name") { v = dsName().empty() ? "Not set" : dsName(); nameValue = v != "Not set"; }
+		else if (it.kind == Item::PAGE && it.key == "ra_account") { AsNamed named(*this, !account("ra_user").empty()); v = account("ra_user").empty() ? "Not set" : fit(account("ra_user"), true, 19, 300); nameValue = !account("ra_user").empty(); }
+		else if (it.kind == Item::PAGE && it.key == "scrape") v = scrapeShort();
+		else if (it.kind == Item::PAGE && it.key == "sys_boxart") v = artShort();
+		else if (it.kind == Item::PAGE && it.key == "homesync" && !hsStep && !homeServer().empty() && !hsSettleShort().empty()) v = hsSettleShort();	// (saves to settle: said a level up too)
+		else if (it.kind == Item::PAGE && (it.key == "homesync" || it.key == "hs_server")) v = hsStep ? "Pairing" : homeServer().empty() ? "Not paired" : fit(homeServer(), true, 19, 300);
+		else if (it.kind == Item::PAGE && it.key == "hs_saves") v = hsSettleShort();
+		else if (it.kind == Item::PAGE && it.key == "hs_name") { homeServer(); v = nameJob.running() ? "Renaming" : fit(hsPairedName, true, 19, 300); }
+		else if (it.kind == Item::PAGE && it.key == "hs_sync") v = syncShort();
+		else if (it.kind == Item::PAGE && it.key == "hs_slot") v = slotShown == "autosave" ? "Autosave" : fit(slotShown, true, 19, 300);
+		else if (it.kind == Item::PAGE && it.key == "hs_get") v = getWaiting > 0 ? std::to_string(getWaiting) + " waiting" : "";
+		else if (const Subpage* s = it.kind == Item::PAGE ? subpageFrom(it.key) : nullptr; s && !s->summary.empty())	// one of its rows' value
+		{
+			if (const Item* r = itemByKey(s->summary); r && r->kind == Item::CHOICE && r->at < (int)r->names.size()) v = r->names[r->at];
+		}
+		return v;
+	}
+
+	// what A does on the picked row; "" for nothing
+	std::string Settings::actName()
+	{
+		const Item& cur = items[sel];
+		return cur.kind == Item::ACTION ? (armed == sel ? "Confirm" : cur.label) : cur.kind == Item::INFO ? "" : cur.key == "scrape" ? (scraping() ? "" : "Start") : cur.key == "hs_sync" ? (syncing() ? "Stop" : "Start") : cur.key == "hs_server" ? (hsStep == 3 && hsKind == "romm" ? "Open" : hsStep ? "" : homeServer().empty() ? "Set up" : "Pair again") : cur.kind == Item::PAGE ? "Open" : "Change";
+	}
+
 	void Settings::renderGroups()
 	{
 		SPal p = pal(light);
@@ -3078,22 +3385,7 @@ namespace banana
 		text(n, true, 22, 170, 130, p.accent);
 		// what the group is for, in a line, as Android's settings list says it (its rows' names, all of them, read as a
 		// wall of text: the user, 2026-10-28)
-		static const std::pair<const char*, const char*> ABOUT[] = {
-			{ "Look & sound", "Which systems show, the theme, games artworks, brightness, volume and sounds." },
-			{ "Sleep & power", "When the handheld dims, sleeps and turns off, the lid and the LEDs." },
-			{ "Nintendo DS", "The DS emulator, and how DS games look, sound and run." },
-			{ "Other systems", "RetroArch's games: the game panel, achievements, shaders and sound." },
-			{ "Network", "Wi-Fi, Bluetooth, file sharing and your home server." },
-			{ "System", "Language, time zone, updates, the second card, hotkeys and resets." },
-		};
-		std::string about;
-		for (auto& a : ABOUT) if (groups[g0] == a.first) about = a.second;
-		if (about.empty())	// (a group without a line: its rows' names)
-		{
-			for (int i = groupStart(g0); i < groupEnd(g0); i++) about += (about.empty() ? "" : ", ") + lang::tr(items[i].label);
-			about += ".";
-		}
-		wrapped(about, 20, 50, 196, 540, 7, p.muted);
+		wrapped(groupAbout(g0), 20, 50, 196, 540, 7, p.muted);
 		be->endScreen();
 
 		beginScreen(1);
@@ -3146,7 +3438,8 @@ namespace banana
 		if (cur.kind == Item::INFO && cur.key != "hk") help = about;	// (Hotkeys' rows have their own)
 		if (cur.key == "wifi") help = "Wi-Fi: " + wifiInfo + ". Network, below, joins one; networks can also be written in banana/wifi.conf on a computer (see banana/README.txt).";
 		if (cur.key == "ssh")
-			help = "For working on Banana itself: ssh root@" + (ip.empty() ? std::string("<address>") : ip) +
+			help = (board == "rgdds" ? "For working on Banana itself: ssh -p 2222 root@" : "For working on Banana itself: ssh root@") +
+				(ip.empty() ? std::string("<address>") : ip) +
 				", with the public keys in banana/ssh/authorized_keys on the card (no passwords). Files: sftp and scp too, or File sharing.";
 		if (cur.key == "hs_server")
 		{
@@ -3191,7 +3484,7 @@ namespace banana
 			else if (state == "error") help = "The last sync didn't work: " + syncLine.substr(6) + ".";
 		}
 		if ((cur.key == "hs_server" || cur.key == "hs_forget" || cur.key == "hs_name" || cur.key == "hs_slot") && !message.empty()) help = message;
-		if ((cur.key == "switch" || cur.key == "ra_reset" || cur.key.compare(0, 10, "nds-reset-") == 0) && !message.empty()) help = message;
+		if ((cur.key == "switch" || cur.key == "ra_reset" || cur.key.compare(0, 10, "nds-reset-") == 0 || cur.key.compare(0, 4, "3ds-") == 0) && !message.empty()) help = message;
 		if (cur.key == "colors")
 		{
 			ScreenColors c = ScreenColors::load(data + "/screen-colors.conf");
@@ -3215,7 +3508,7 @@ namespace banana
 			help = "The card on the network: \\\\" + at + "\\banana in Windows' File Explorer, smb://" + at +
 				"/banana on a Mac (Finder, Go, Connect to Server). " +
 				(getConfValue(data + "/settings.conf", "share_login", "password") == "guest" ? std::string("Anyone on the network can open it with no password (Sharing login): leave it off on networks you don't trust.")
-					: "Name " + shareUser() + ", password " + sharePassword() + " (Sharing name and password, below). The same login opens sftp://" + at + " in FileZilla or a phone's file manager.");
+					: "Name " + shareUser() + ", password " + sharePassword() + " (Sharing name and password, below). The same login opens sftp://" + at + (board == "rgdds" ? ":2222" : "") + " in FileZilla or a phone's file manager.");
 			if (ip.empty()) help += " (Not connected to Wi-Fi now.)";
 		}
 		return help;
@@ -3334,6 +3627,7 @@ namespace banana
 		if (page == BSHARE) { renderBshare(); return; }
 		if (page == SERVERS) { renderServers(); return; }
 		if (page == HOMESRV) { renderHome(); return; }
+		if (homeLook) { if (inGroups) homeGroups(); else if (choosing()) homeChoices(); else homeList(); return; }
 		if (inGroups) { renderGroups(); return; }
 		SPal p = pal(light);
 		const Item& cur = items[sel];
@@ -3426,53 +3720,8 @@ namespace banana
 			const Item& it = items[i];
 			bool on = std::fabs(i - aPick) < 0.5f;
 			float y = 82 + (i - aTop) * 64;
-			std::string v;
 			bool nameValue = false;	// (the value is a network's or the DS's name: as it is)
-			if (it.kind == Item::CHOICE || it.kind == Item::BRIGHTNESS || it.kind == Item::VOLUME) v = it.names[it.at];
-			else if (it.kind == Item::ACTION) v = armed == i ? "Press A again" : "";
-			else if (it.kind == Item::INFO && !it.mirror.empty())	// (a hotkeys page's L2 to R3: its Buttons row's job now)
-			{
-				if (const Item* b = itemByKey(it.mirror); b && b->at < (int)b->names.size()) v = b->names[b->at];
-			}
-			else if (it.kind == Item::INFO) v = it.key == "hk" && !it.names.empty() ? it.names[0] : "";	// (Hotkeys: what it does)
-			// a page's row: Network the network it is on; Update the packages waiting on the card; the others nothing
-			else if (it.kind == Item::PAGE && it.key == "art_systems")	// how many systems get artworks
-			{
-				int on = 0, all = 0;
-				for (const Item& s : items) if (s.section == "Artwork systems") { all++; if (s.at == 0) on++; }
-				v = on == all ? "All" : std::to_string(on) + " of " + std::to_string(all);
-			}
-			else if (it.kind == Item::PAGE && it.key == "nds_emus")	// the DS emulator in use
-			{
-				const Item* e = itemByKey("nds_emulator");
-				if (e && e->at < (int)e->names.size()) v = e->names[e->at];
-			}
-			else if (it.kind == Item::PAGE && (it.key == "nds_emu_sd" || it.key == "nds_emu_bds"))	// the one in use
-			{
-				const Item* e = itemByKey("nds_emulator");
-				bool bds = e && e->at < (int)e->values.size() && e->values[e->at] == "bananads";
-				if (bds == (it.key == "nds_emu_bds")) v = "In use";
-			}
-			else if (it.kind == Item::PAGE && it.key == "network") { AsNamed named(*this, wstat.connected); v = wstat.connected ? fit(wstat.ssid, true, 19, 300) : (wifiOn() ? "Choose" : ""); nameValue = wstat.connected; }
-			else if (it.kind == Item::PAGE && it.key == "bt_devices") v = btRow();
-			else if (it.kind == Item::PAGE && (it.key == "update" || it.key == "sys_updates")) v = updatesWaiting(updatesDir, runDir, version);	// (and on its page's row)
-			else if (it.kind == Item::PAGE && it.key == "share_account") v = fit(shareUser(), true, 19, 300);
-			else if (it.kind == Item::PAGE && it.key == "igdb_account") v = account("igdb_client_id").empty() || account("igdb_client_secret").empty() ? "Not set" : "Set";
-			else if (it.kind == Item::PAGE && it.key == "ds_name") { v = dsName().empty() ? "Not set" : dsName(); nameValue = v != "Not set"; }
-			else if (it.kind == Item::PAGE && it.key == "ra_account") { AsNamed named(*this, !account("ra_user").empty()); v = account("ra_user").empty() ? "Not set" : fit(account("ra_user"), true, 19, 300); nameValue = !account("ra_user").empty(); }
-			else if (it.kind == Item::PAGE && it.key == "scrape") v = scrapeShort();
-			else if (it.kind == Item::PAGE && it.key == "sys_boxart") v = artShort();
-			else if (it.kind == Item::PAGE && it.key == "homesync" && !hsStep && !homeServer().empty() && !hsSettleShort().empty()) v = hsSettleShort();	// (saves to settle: said a level up too)
-			else if (it.kind == Item::PAGE && (it.key == "homesync" || it.key == "hs_server")) v = hsStep ? "Pairing" : homeServer().empty() ? "Not paired" : fit(homeServer(), true, 19, 300);
-			else if (it.kind == Item::PAGE && it.key == "hs_saves") v = hsSettleShort();
-			else if (it.kind == Item::PAGE && it.key == "hs_name") { homeServer(); v = nameJob.running() ? "Renaming" : fit(hsPairedName, true, 19, 300); }
-			else if (it.kind == Item::PAGE && it.key == "hs_sync") v = syncShort();
-			else if (it.kind == Item::PAGE && it.key == "hs_slot") v = slotShown == "autosave" ? "Autosave" : fit(slotShown, true, 19, 300);
-			else if (it.kind == Item::PAGE && it.key == "hs_get") v = getWaiting > 0 ? std::to_string(getWaiting) + " waiting" : "";
-			else if (const Subpage* s = it.kind == Item::PAGE ? subpageFrom(it.key) : nullptr; s && !s->summary.empty())	// one of its rows' value
-			{
-				if (const Item* r = itemByKey(s->summary); r && r->kind == Item::CHOICE && r->at < (int)r->names.size()) v = r->names[r->at];
-			}
+			std::string v = rowValue(i, nameValue);
 			// a theme with "switches": a switch or a slider in place of the value and its arrows (left and right as before)
 			if (rnds::themeFiles.switches)
 			{
@@ -3514,7 +3763,7 @@ namespace banana
 		be->popClip();
 		float bw = faceWidth("B", "Back");
 		face("B", "Back", 18, bw);
-		std::string act = cur.kind == Item::ACTION ? (armed == sel ? "Confirm" : cur.label) : cur.kind == Item::INFO ? "" : cur.key == "scrape" ? (scraping() ? "" : "Start") : cur.key == "hs_sync" ? (syncing() ? "Stop" : "Start") : cur.key == "hs_server" ? (hsStep == 3 && hsKind == "romm" ? "Open" : hsStep ? "" : homeServer().empty() ? "Set up" : "Pair again") : cur.kind == Item::PAGE ? "Open" : "Change";
+		std::string act = actName();
 		if (!act.empty())
 		{
 			// (only B beside it: as wide as the bar leaves, so an action's name - "Reset RetroArch" - fits whole instead
@@ -4018,7 +4267,7 @@ namespace banana
 			return MOVED;
 		case Key::A: return keyboardKey(krow, kcol);
 		case Key::B:
-			if (pw.empty() && entry == ENTRY_SEARCH) { close(); return CLOSED; }
+			if (pw.empty() && (entry == ENTRY_SEARCH || entry == ENTRY_HOME_FOLDER)) { close(); return CLOSED; }
 			if (pw.empty()) { page = entryBack; message.clear(); return MOVED; }
 			popChar(pw);
 			return MOVED;
@@ -4425,7 +4674,7 @@ namespace banana
 		beginScreen(0);
 		box("screen", false, 0, 0, 640, 480);
 		box("hero", false, 18, 20, 604, 436);
-		icon(entry == ENTRY_SEARCH ? "search" : entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_SERVER ? "files" : entry == ENTRY_BSHARE_PIN || entry == ENTRY_BSHARE_MYPIN ? "bshare" : "phone", 50, 56, 3);
+		icon(entry == ENTRY_SEARCH ? "search" : entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_SERVER || entry == ENTRY_HOME_FOLDER ? "files" : entry == ENTRY_BSHARE_PIN || entry == ENTRY_BSHARE_MYPIN ? "bshare" : "phone", 50, 56, 3);
 		text(entryTitle, true, 17, 170, 62, p.muted, true, 1.4f);
 		text(fit(entrySub, true, 30, 420), true, 30, 170, 88, p.ink);
 		box("slot", true, 50, 150, 540, 56);
@@ -4602,7 +4851,7 @@ namespace banana
 	bool Settings::pkgOld(const Pkg& k) const
 	{
 		// (only this handheld's: a card shared with the other handheld keeps that one's packages)
-		return !version.empty() && !k.version.empty() && !board.empty() && (k.board == board || k.board == "universal") &&
+		return !version.empty() && !k.version.empty() && !board.empty() && (k.board == board || (board != "rgdds" && k.board == "universal")) &&
 			versionCmp(k.version, version) <= 0;
 	}
 
@@ -5535,7 +5784,8 @@ namespace banana
 		if (installView) { renderInstall(); return; }
 		SPal p = pal(light);
 		const std::string& bd = board.empty() ? online.board : board;	// (/etc/banana/board, or the check's)
-		const std::string handheld = bd == "rgds-plus" ? "RG DS Plus" : bd == "rgds" ? "RG DS" : "handheld";
+		const std::string hw = bd == "universal" ? board_() : bd;
+		const std::string handheld = hw == "rgds-plus" ? "RG DS Plus" : hw == "rgds" ? "RG DS" : hw == "rgdds" ? "RG DDS" : "handheld";
 		auto mb = [](long long b) { return std::to_string((b + 524288) / 1048576); };
 		beginScreen(0);
 		box("screen", false, 0, 0, 640, 480);
@@ -5634,7 +5884,7 @@ namespace banana
 				const Pkg& k = pkgs[i - 2];
 				name = "Banana " + k.version;
 				hot = armed == 1000 + i - 2 || armed == 4000 + i - 2 || (armed == 5000 && pkgOld(k));
-				tag = armed == 1000 + i - 2 ? "Press A again" : armed == 4000 + i - 2 ? "Press Y again: delete" : armed == 5000 && pkgOld(k) ? "Press X again: remove" : (k.board == board || board.empty() || k.board == "universal" ? (k.board == "universal" ? std::string("for both handhelds") : "for the " + k.board) : "not for this handheld");
+				tag = armed == 1000 + i - 2 ? "Press A again" : armed == 4000 + i - 2 ? "Press Y again: delete" : armed == 5000 && pkgOld(k) ? "Press X again: remove" : (k.board == board || board.empty() || (board != "rgdds" && k.board == "universal") ? (k.board == "universal" ? std::string("for both handhelds") : "for the " + k.board) : "not for this handheld");
 			}
 			float tw = tag.empty() ? 0 : text(tag, true, 17, 0, 0, c, false, 0, true);
 			text(fit(name, true, 20, 560 - tw - 24), true, 20, 38, y + 16, c);
@@ -6554,7 +6804,7 @@ namespace banana
 			std::string id = bot.substr(dir.size() + 1, bot.size() - dir.size() - 1 - 17);	// (less "-<8 hex>-bot.png")
 			cmd += "mkdir -p \"$D/x\" && printf 'theme = %s\\n' " + q(v) + " > \"$D/x/settings.conf\" && timeout 40 " + q(exe) +
 				" --headless \"$D/x/\" --size 640x480 " + thumbArgs + " --data \"$D/x\" --script 'home 0; wait 1500; shot s' >/dev/null 2>&1 && " +
-				"mkdir -p " + q(dir) + " && rm -f " + q(dir + "/" + id) + "-????????-???.png; " +
+				"mkdir -p " + q(dir) + " && rm -f " + q(dir + "/" + id) + "-???????\?-???.png; " +
 				(ownTop ? std::string() : "mv \"$D/x/s-top.png\" " + q(top) + "; ") + "mv \"$D/x/s-bot.png\" " + q(bot) + "; rm -rf \"$D/x\"; ";
 		}
 		if (cmd.empty()) return;
@@ -7266,10 +7516,21 @@ namespace banana
 		// another system's game: its system page's rows, for this game only (a row its page hasn't, it hasn't either)
 		pgRa.clear();
 		pgRaKey = system + "/" + romName;
-		if (!nds && !system.empty() && itemByKey("ra_screen." + system))
+		const bool n3ds = system == "3ds" && itemByKey("n3ds");	// (Azahar RF's rows, in files of their own)
+		if (n3ds || (!nds && !system.empty() && itemByKey("ra_screen." + system)))
 		{
 			struct Spec { const char* label; const char* head; const char* help; const char* file; std::string key; };
-			const Spec specs[] = {
+			const std::vector<Spec> specs = n3ds ? std::vector<Spec>{
+				{ "Renderer", "This game's renderer", "What draws this game. Needs a restart of the game.", "renderer", "renderer" },
+				{ "Vulkan driver", "This game's Vulkan driver", "The driver for this game. Needs a restart of the game.", "driver", "driver" },
+				{ "Resolution", "This game's resolution", "How finely this game is drawn.", "resolution", "resolution" },
+				{ "Texture filter", "This game's texture filter", "Smooths this game's pictures.", "texture_filter", "texture_filter" },
+				{ "Screens", "This game's screens", "Which 3DS screen is on which panel.", "screens", "screens" },
+				{ "Performance", "This game's performance", "How hard the console works for this game.", "performance", "performance" },
+				{ "3DS CPU speed", "This game's 3DS CPU speed", "The 3DS processor's speed in this game.", "cpu_clock", "cpu_clock" },
+				{ "Background shaders", "This game's shaders", "Compiles shaders while it runs on. Needs a restart of the game.", "async_shaders", "async_shaders" },
+				{ "3DS volume", "This game's volume", "How loud this game is.", "volume", "volume" },
+			} : std::vector<Spec>{
 				{ "Emulator", "This game's emulator", "The emulator for this game.", "core", "core." + system },
 				{ "Screen", "This game's screen", "Which screen this game plays on.", "screen", "ra_screen." + system },
 				{ "Second screen", "This game's second screen", "What the other screen shows while this game plays.", "panel", "retroarch_panel." + system },
@@ -7284,8 +7545,9 @@ namespace banana
 				const Item* si = itemByKey(sp.key);
 				if (!si) continue;
 				PgRa r;
-				r.label = sp.label; r.head = sp.head; r.file = std::string("ra-per-game-") + sp.file + ".conf";
-				r.help = joinTr(sp.help, "Same as system: as on its page in Other systems > Per system configurations.");
+				r.label = sp.label; r.head = sp.head; r.file = std::string(n3ds ? "3ds-per-game-" : "ra-per-game-") + sp.file + ".conf";
+				r.help = joinTr(sp.help, n3ds ? homeLook ? "Same as system: as in DS & 3DS > Nintendo 3DS." : "Same as system: as in Other systems > Nintendo 3DS."
+					: "Same as system: as on its page in Other systems > Per system configurations.");
 				// what the system has now: its own choice, else (Same as all) the general one
 				Item c = *si;
 				load(c);
@@ -7704,6 +7966,14 @@ namespace banana
 		startEntry(ENTRY_SEARCH, "Search games", "Type a name", LIST, start);
 	}
 
+	void Settings::openFolderName(const std::string& start)
+	{
+		open();
+		startEntry(ENTRY_HOME_FOLDER, start.empty() ? "New folder" : "Rename folder", "Name", LIST, start);
+		entryMax = 32;
+		entryHelp = start.empty() ? "With nothing typed, no folder is made." : "With nothing typed, it keeps its name.";
+	}
+
 	std::string Settings::account(const char* key)
 	{
 		return getConfValue(data + "/accounts.conf", key, "");
@@ -7987,6 +8257,11 @@ namespace banana
 			pickSel = pickTop = 0;
 			if (!pickQuery.empty()) fprintf(stderr, "get games: \"%s\" finds %zu\n", pickQuery.c_str(), pickList().size());
 			return MOVED;
+		case ENTRY_HOME_FOLDER:
+			folderName = pw;
+			pw.clear();
+			close();
+			return NAMED;
 		case ENTRY_SEARCH:
 			searchText = pw;
 			pw.clear();
@@ -8208,7 +8483,7 @@ namespace banana
 		if (wizardBoot) { mOpen = false; setupEnded = true; return; }
 		// from Settings: back on its row in System's list
 		for (int i = 0; i < (int)items.size(); i++) if (items[i].key == "setup") { sel = i; inGroups = false; }
-		top = std::max(0, sel - ROWS + 1);
+		top = std::max(0, sel - listRows() + 1);
 		top = std::max(groupStart(groupOf(sel)), top);
 	}
 
@@ -8897,7 +9172,7 @@ namespace banana
 		for (size_t i = 0; i < items.size(); i++) if (items[i].key == key) { sel = (int)i; break; }
 		if (items[sel].key != key && section == "Home server")
 			for (size_t i = 0; i < items.size(); i++) if (items[i].key == "hs_server") { sel = (int)i; break; }
-		top = std::max(groupStart(groupOf(sel)), std::min(sel, std::max(0, groupEnd(groupOf(sel)) - ROWS)));
+		top = std::max(groupStart(groupOf(sel)), std::min(sel, std::max(0, groupEnd(groupOf(sel)) - listRows())));
 		armed = -1;
 	}
 	void Settings::startPairing()

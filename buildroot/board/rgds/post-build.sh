@@ -1,6 +1,6 @@
 #!/bin/sh
 # Buildroot post-build: what the root filesystem doesn't need on a handheld that boots to one program.
-#   post-build.sh <target dir> <board: rgds | rgds-plus>
+#   post-build.sh <target dir> <board: rgds | rgds-plus | universal | rgdds>
 set -e
 T=$1
 # init's own scripts replace Buildroot's (rcS here starts everything)
@@ -10,6 +10,18 @@ mkdir -p "$T/data" "$T/run" "$T/boot"
 # the version the settings screen's About shows, and the board (an update package must be for the same one)
 cp "$(dirname "$0")/../../../VERSION" "$T/etc/banana/version"
 echo "${2:-rgds}" > "$T/etc/banana/board"
+# rcS executes this directly to select the board's boot drivers.
+if [ ! -x "$T/usr/libexec/banana/board" ]; then
+    echo "Installed board helper is missing or not executable" >&2
+    exit 1
+fi
+if [ "$2" = rgdds ]; then
+    for tool in usr/sbin/dropbear usr/bin/dropbearkey usr/libexec/sftp-server usr/libexec/banana/ssh; do
+        [ -x "$T/$tool" ] || { echo "Missing DDS SSH executable: $tool" >&2; exit 1; }
+    done
+    sed -i 's/^ttyS2::respawn:.*/ttyMSM0::respawn:\/sbin\/getty -L ttyMSM0 115200 vt100/' "$T/etc/inittab"
+    sed -i 's/^ *core\.gba *= *.*/core.gba = mgba/' "$T/etc/banana/settings.conf"
+fi
 # which build this is, for a build that names itself (tools/fullsend/build-fw.sh refuses to build a worktree that
 # cannot record it, rather than shipping an image whose origin nobody can tell)
 if [ -n "${BANANA_BUILD_ID:-}" ]; then
@@ -33,3 +45,8 @@ if [ -x "$T/usr/libexec/bluetooth/bluetoothd" ]; then
     # (and bluez-alsa's volume per device, kept with them)
     ln -sfn /run/banana/bluealsa "$T/var/lib/bluealsa"
 fi
+# Every program the image ships under /usr/libexec/banana can be started: the menu runs a system's run line as it
+# is (sh -c), so a launcher without its executable bit ends every game of that system at once, with status 126 and
+# nothing on screen (0.8.0 Beta: run-easy, so every PSP and Dreamcast game). A merge, a copy or a packaging step
+# that drops the bit is caught here, before the image and the update package are made from this tree.
+sh "$(dirname "$0")/../../../tools/check-launcher-exec.sh" "$T"

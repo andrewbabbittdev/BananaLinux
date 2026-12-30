@@ -2,6 +2,11 @@
 
 Banana's own code (ui/src, system/, buildroot/package, tools/) is under the MIT license in LICENSE. It also carries:
 
+BananaFront, the libretro frontend in `bananafront/`, is not under that MIT license: it is GPL-3.0 (`bananafront/LICENSE`),
+imported with its whole history from [Bananalinux/BananaFront](https://github.com/Bananalinux/BananaFront); parts follow
+BananaDS and RetroArch, both GPL-3.0. In it: libretro.h (MIT, the RetroArch team), rcheevos (MIT,
+`bananafront/src/third_party/rcheevos/LICENSE`), bcomp (MIT) and stb (public domain or MIT).
+
 | What | Where | From | License |
 |---|---|---|---|
 | ROCKNIXDS Pixel's engine (RndsRaster, RndsUI) and its theme assets (icons, sounds, Pixelify Sans) | ui/rnds, ui/assets/rnds | [ROCKNIXDS](https://github.com/Bananalinux/ROCKNIXDS), imported by tools/import-rnds.sh | MIT; Pixelify Sans: SIL OFL 1.1 (fonts/OFL.txt), modified for Banana: Cyrillic О and П mapped to its O and Π glyphs (it had no others for them); console icons: BenJelter's Console Icon Pack (see systems.cfg) |
@@ -22,7 +27,7 @@ Banana's own code (ui/src, system/, buildroot/package, tools/) is under the MIT 
 | The BananaUI banana mark (redrawn as pixel art by tools/make-pixel-banana.py) | ui/assets/banana, the logo and boot animation | [JorreFog/helios](https://github.com/JorreFog/helios) app/src/main/res/drawable-nodpi/banana_mark.png | the same author's |
 | DraStic settings and button map for the RG DS | buildroot/board/rgds/drastic.cfg | ROCKNIX drastic-sa (config/RK3566/drastic.cfg.rgds) | GPL-2.0 (ROCKNIX) |
 | stb_truetype (v1.28; Activity's CJK fallback, #405) | store/apps/activity | [nothings/stb](https://github.com/nothings/stb) | public domain / MIT |
-| stb_image, stb_image_write | ui/third_party, store/apps/randomizer | [nothings/stb](https://github.com/nothings/stb) | public domain / MIT |
+| stb_image, stb_image_write, stb_vorbis | ui/third_party, store/apps/randomizer | [nothings/stb](https://github.com/nothings/stb) | public domain / MIT |
 | QR Code generator (the pairing screen's QR code) | ui/src/qr | [nayuki/QR-Code-generator](https://github.com/nayuki/QR-Code-generator) v1.8.0, unchanged (ui/src/qr/UPSTREAM) | MIT |
 | rcheevos' rhash (identifies a game's file for the Achievements page), unmodified, only the hashing parts | ui/third_party/rcheevos | [RetroAchievements/rcheevos](https://github.com/RetroAchievements/rcheevos) v12.5.0 | MIT (rcheevos/LICENSE); its md5.c: zlib-style licence (L. Peter Deutsch, Aladdin Enterprises, in the file); its aes.c: tiny-AES-c, the Unlicense |
 | Kernel patches, RG DS and RG DS Plus device trees, kernel config, U-Boot patches | buildroot/board/rgds | [ROCKNIX](https://github.com/ROCKNIX/distribution), pinned in board/rgds/ROCKNIX | GPL-2.0 |
@@ -67,6 +72,12 @@ Mupen64Plus-Next: GPL-2.0; mGBA: MPL-2.0; libretro's GLSL shaders: per shader, m
 Mupen64Plus-Next: GPL-2.0; mGBA: MPL-2.0; libretro's GLSL shaders: per shader, mostly GPL/public domain; RGUI's bitmap fonts from libretro/retroarch-assets rgui/font (CC BY 4.0; the Chinese/Japanese ones from PixelMPlus, free licence; the Korean one Galmuri, SIL OFL 1.1); Snes9x and PicoDrive: non-commercial licences; RACE, Beetle Cygne, Beetle VB, Beetle PCE FAST, Beetle PCE, Beetle NeoPop, Beetle Lynx, Beetle PSX, Stella, Stella 2014, ProSystem, FreeIntv, VBA-M, Nestopia UE and ParaLLEl N64: GPL-2.0; PokeMini, Gearcoleco, Gearboy, Gearsystem, Geargrafx, Mesen, SwanStation and vecx: GPL-3.0; Handy and gw: zlib; O2EM: Artistic-2.0; Snes9x 2010, Genesis Plus GX and MAME 2003-Plus: non-commercial licences; FinalBurn Neo and FB Alpha 2012: their own non-commercial licences, whose texts are in the image at /usr/share/licenses/fbneo and fbalpha2012 and which also bar a project that uses them from asking for donations), MAME 0.289 built with only its Game & Watch driver (mame-gnw: GPL-2.0+; Banana's patches to it in buildroot/patches/mame-gnw under the same licence), libudev-zero (ISC), for File sharing's SFTP gesftpserver (GPL-2.0+; Banana's patch to it in buildroot/patches/gesftpserver under the same licence) and libxcrypt (LGPL-2.1+), for Files' servers libsmb2 (LGPL-2.1+), libssh2 (BSD-3-Clause), libcurl (curl) and 7-Zip's 7zz (LGPL-2.1+ with the unRAR restriction for its RAR codecs; BSD for its LZFSE, Zstandard and xxHash parts, see its DOC/License.txt), Linux, U-Boot, Buildroot and its packages, PPSSPP (GPL-2.0+, its standalone program, with four of ROCKNIX's patches in buildroot/package/ppsspp), SuperDrastic (MIT) and DraStic
 (proprietary freeware by Exophase, the build ROCKNIX packages; not redistributed by this repository).
 
+Azahar RF (RG DDS only: `buildroot/package/azahar-rf`, the 3DS emulator; GPL-3.0-or-later, by rfandango on the Azahar
+Emulator Project's Azahar) is built from source with the patches in that folder; patch 0013's Original ghosting mode
+uses the formula and table of [ctyldsley/rg-dds-overdrive](https://github.com/ctyldsley/rg-dds-overdrive) (MIT). Turnip A22 (RG DDS only:
+`buildroot/package/turnip-a22`; MIT) is Mesa's Vulkan driver for Adreno, built from Mesa 26.3.1 with patches from
+[marlupatrocinio/turnip-a22](https://github.com/marlupatrocinio/turnip-a22) v26.3.1-a22.6.
+
 Pocket Native (both images: `buildroot/package/pocket-native`, the 3DS shelf; MIT, by whovian64 and fearkov, with the
 third-party licences its build lists in THIRD_PARTY_LICENSES.txt) is downloaded as a prebuilt zip made by
 `tools/pocket-native/make-runtime.sh` from its release tag; it holds no game code or data. PokeDaisy (both images:
@@ -83,6 +94,11 @@ in the image: the Store downloads its release from pokedaisy.com.
 
 DOSBox Pure, the DOS core (`buildroot/package/libretro-dosbox-pure`, GPL-2.0, by Bernhard Schelling on DOSBox by the
 DOSBox Team), is downloaded at build time.
+
+The RG DDS image has three more libretro cores, each built from its project's source, downloaded at build time: PPSSPP
+(`buildroot/package/libretro-ppsspp`, GPL-2.0-or-later, by Henrik Rydgård and the PPSSPP project), Flycast
+(`buildroot/package/libretro-flycast`, GPL-2.0, by flyinghead and the reicast authors) and ScummVM
+(`buildroot/package/libretro-scummvm`, GPL-3.0-or-later, by the ScummVM Team, libretro's port).
 
 Not in the image and not downloaded at build time: EasyPSP and EasyCast (github.com/artmanul7/easypsp,
 github.com/artmanul7/easycast; PPSSPP and Flycast, GPL-2.0-or-later, with Arm's Mali userspace driver under Arm's

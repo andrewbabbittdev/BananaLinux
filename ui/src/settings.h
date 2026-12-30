@@ -100,6 +100,8 @@ namespace banana
 		static void bshareServe(bool want);
 		bool bshareReceiving() const;
 		bool isOpen() const { return mOpen; }
+		rnds::Source* status = nullptr;	// the clock, battery and Wi-Fi, for the home look's status bar
+		bool homeTheme = false;	// the board offers the home menu (theme "grid"): the RG DDS
 		// Sync now waiting for Wi-Fi to come back: update() looks every 250 ms, with Settings closed too (the menu's
 		// loop calls it then); the headless tests give wlan0's state
 		bool syncWaitsForWifi() const { return syncWifiUntil > 0; }
@@ -179,7 +181,7 @@ namespace banana
 
 		// what the host has to do after an input (ACTED: a page did something that changes no setting, as Files' copy or
 		// rename: the select sound alone, not CHANGED's settings.conf read again and the menu's texts made again)
-		enum Result { NONE, MOVED, CHANGED, CLOSED, THEME, REBOOT, POWEROFF, SEARCH, TITLES, LANGUAGE, DELETED, SHELVES, ACTED, LAUNCH };
+		enum Result { NONE, MOVED, CHANGED, CLOSED, THEME, REBOOT, POWEROFF, SEARCH, TITLES, LANGUAGE, DELETED, SHELVES, ACTED, LAUNCH, NAMED };
 		// LAUNCH: an entry of the library to start (launchPath: Other systems > Open RetroArch; the Settings already closed)
 		std::string launchPath;
 		static constexpr const char* RA_MENU_ENTRY = "/usr/share/banana/apps/retroarch/RetroArch.app";
@@ -187,6 +189,8 @@ namespace banana
 		// SELECT in the menu: the keyboard alone, for a search of the games; SEARCH when it is done, with the text in
 		// searchText (empty: the search taken away)
 		void openSearch(const std::string& start);
+		// the keyboard for a folder of the home menu; NAMED with folderName, empty when nothing was typed
+		void openFolderName(const std::string& start);
 		// X on a DS game in the library: which emulator runs this one game (title shown, ROM file name as the key)
 		// X on a game: its own page. A DS game's emulator and shader, and every game's name and sort title (#29):
 		// TITLES when one of those was typed, with them in gameName / gameSort for gameKey ("" each: as scraped)
@@ -204,6 +208,7 @@ namespace banana
 		// values when it closes
 		std::function<std::string(const ScreenColors&)> setColors;	// "" when it took, else why not
 		bool colorsOpen() const { return mOpen && page == COLORS; }
+		std::string folderName;
 		std::string searchText;
 		std::function<int(const std::string&)> searchCount;
 		// Parental controls: every game on the card, whatever the controls hide (the host's library), for Allowed games
@@ -269,6 +274,7 @@ namespace banana
 		std::string langHelp;	// (the Language row's help: who translated each)
 		std::string coreSig;	// the RetroArch cores installed when the rows were made (coreSignature)
 		int sel = 0, top = 0, armed = -1;			// armed: an action waiting for its second A
+		std::map<std::string, std::pair<int, int>> returnTo;	// a subpage's row key -> its parent row's sel and top
 		// the groups (the items' sections, in order): Settings opens on a grid of them, as the in-game menu's main page;
 		// A opens one's list, B goes back to the grid
 		std::vector<std::string> groups;
@@ -460,7 +466,7 @@ namespace banana
 		void renderGame();
 		// the keyboard types a text for a purpose: a Wi-Fi password, or an account's name or password
 		// (banana/accounts.conf: RetroAchievements for DraStic and RetroArch, ScreenScraper for the scraper to come)
-		enum Entry { ENTRY_WIFI, ENTRY_RA_USER, ENTRY_RA_PASS, ENTRY_SS_USER, ENTRY_SS_PASS, ENTRY_IGDB_ID, ENTRY_IGDB_SECRET, ENTRY_SMB_USER, ENTRY_SMB_PASS, ENTRY_GAME_NAME, ENTRY_GAME_SORT, ENTRY_ART_SEARCH, ENTRY_DS_NAME, ENTRY_SEARCH, ENTRY_HS_ADDR, ENTRY_HS_CODE, ENTRY_HS_URL, ENTRY_HS_PORT, ENTRY_HS_NAME, ENTRY_HS_SLOT, ENTRY_BETA_PASS, ENTRY_GET_SEARCH, ENTRY_FOLDER, ENTRY_RENAME, ENTRY_BSHARE_PIN, ENTRY_BSHARE_MYPIN, ENTRY_SERVER } entry = ENTRY_WIFI;
+		enum Entry { ENTRY_WIFI, ENTRY_RA_USER, ENTRY_RA_PASS, ENTRY_SS_USER, ENTRY_SS_PASS, ENTRY_IGDB_ID, ENTRY_IGDB_SECRET, ENTRY_SMB_USER, ENTRY_SMB_PASS, ENTRY_GAME_NAME, ENTRY_GAME_SORT, ENTRY_ART_SEARCH, ENTRY_DS_NAME, ENTRY_SEARCH, ENTRY_HS_ADDR, ENTRY_HS_CODE, ENTRY_HS_URL, ENTRY_HS_PORT, ENTRY_HS_NAME, ENTRY_HS_SLOT, ENTRY_BETA_PASS, ENTRY_GET_SEARCH, ENTRY_FOLDER, ENTRY_RENAME, ENTRY_BSHARE_PIN, ENTRY_BSHARE_MYPIN, ENTRY_SERVER, ENTRY_HOME_FOLDER } entry = ENTRY_WIFI;
 		std::string entryTitle, entrySub;
 		std::string entryHelp;		// what the keyboard is for, when the purpose says it itself (Files' names, Bshare's PINs)
 		size_t entryMax = 63;		// the longest text (Wi-Fi's 63; a path or an address is longer)
@@ -518,6 +524,7 @@ namespace banana
 		void setupDone();
 		static const char* slideKey(Slide s);
 		std::string wifiTool, wifiConf;
+		std::string azaharTool;	// run-azahar: the 3DS rows show only where it is
 		bool sync = false;
 		wifi::Job scanJob, statusJob;
 		wifi::Job volJob;			// the Volume row's level (the volume script), read as Settings opens without waiting on it
@@ -703,9 +710,10 @@ namespace banana
 		void gameFrame();	// gameRender()'s frame: the game panel, a companion's view or the tiles
 
 		void build();
+		void place3ds();
 		void loadAll();						// every row's value read from its file
 		void load(Item& it);
-		Result change(int dir);
+		Result change(int dir, int to = -1);	// to: that value, for a row with several
 		// the language switch asked first (owner: "Are you sure?"), in the language now and the one picked, No first:
 		// langAsk the picked choice's index on the Language row (-1: not asking), langYes the button on
 		int langAsk = -1;
@@ -745,6 +753,7 @@ namespace banana
 		void askButtons(const std::string& title, const std::string& no1, const std::string& no2, const std::string& yes1,
 			const std::string& yes2, bool yes);
 		int askTouch(float cx, float cy, bool& yes);
+		bool reset3ds();	// 3ds.conf's rows at their defaults
 		Result resetApply(bool emulator);	// the Reset rows: schema defaults written, live bits applied, rows reloaded
 		void save(const Item& it);
 		void refreshInfo();
@@ -1022,6 +1031,8 @@ namespace banana
 		// the screen being drawn (a Glass theme's panels show their screen's picture)
 		int scr = 0;
 		void beginScreen(int n) { scr = n; be->beginScreen(n); }
+		// the current screen's whole width in layout px, from x (< 0 on a screen wider than the frame; Backend::screenSpan)
+		void screenSpan(float& x, float& w) const { float dx = 0, dw = X(640); be->screenSpan(scr, dx, dw); x = dx / s; w = dw / s; }
 		float text(const std::string& t, bool medium, float size, float x, float top, const rnds::Color& c, bool upper = false, float ls = 0, bool measureOnly = false);
 		void wrapped(const std::string& t, float size, float x, float top, float width, int maxLines, const rnds::Color& c);
 		// text in a box of `width`: as it is when it fits, else cut with "...", or scrolling while picked (a marquee);
@@ -1077,6 +1088,33 @@ namespace banana
 		std::vector<Chip> textChips();
 		int readAt(const std::string& path);
 		void keepReadAt(const std::string& path, int line);
+		// the home menu's look (theme "grid"; settings_grid.cpp)
+		bool homeLook = false;
+		int chRow = -1, chAt = 0, chTop = 0;	// the row whose choices are open, the one picked there, the first in view
+		int listRows() const { return homeLook ? 6 : ROWS; }
+		std::string shownSection(const std::string& section) const;
+		std::string shownIcon(const std::string& section) const;
+		bool opensChoices(const Item& it) const;
+		bool choosing() const { return homeLook && !inGroups && page == LIST && chRow == sel && opensChoices(items[sel]); }
+		std::string groupAbout(int g0);
+		std::string rowValue(int i, bool& nameValue);
+		std::string actName();
+		void flat(float x, float y, float w, float h, float radius, float border, uint32_t line, uint32_t bg, float shadow);
+		void solid(float x, float y, float w, float h, uint32_t c);
+		float label(const std::string& t, float size, float x, float cy, float w, uint32_t c, int align = 0, bool picked = false);
+		void iconAt(const std::string& name, float cx, float cy, float size);
+		void ring(float x, float y, float w, float h);
+		void backdrop();
+		void frameBar(const std::string& back, const std::string& title, const std::string& right);
+		void frameFoot(const std::string& a, bool power);
+		void topFrame(uint32_t tint, const std::vector<std::pair<std::string, std::string>>& facts, float& L, float& R);
+		void topAbout(const std::string& iconName, uint32_t tint, const std::string& where, const std::string& name,
+			const std::string& help, float L, float R, bool compact = false);
+		void homeGroups();
+		void homeList();
+		void homeChoices();
+		Result pressChoices(Key k);
+		Result touchGrid(float y);
 		static constexpr int ROWS = 5;
 		static constexpr float SETUP_Y = 82, SETUP_PITCH = 66, SETUP_H = 58;	// the setup's choices on the bottom panel
 	};

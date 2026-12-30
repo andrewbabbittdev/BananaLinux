@@ -13,6 +13,7 @@
 /ui/tests/gamecomp-test
 /ui/tests/lang-test
 /ui/tests/input-test
+/ui/tests/kms-transform-test
 /ui/tests/boxart-pick-test
 /ui/tests/gbarun-test
 /ui/tests/lang-raw-test
@@ -61,3 +62,4 @@ ui/tests/nds-romfile-test
 /ui/tests/portmaster-art-test
 /ui/tests/sound-reload-test
 /ui/rc-obj/
+/ui/obj/

@@ -38,10 +38,15 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <drm/drm.h>
+#include <arpa/inet.h>
 #include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
 #include <linux/input.h>
+#include <net/if.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -235,8 +240,9 @@ static int run(char *const argv[])
 		execvp(argv[0], argv);
 		_exit(127);
 	}
+	if (p < 0) return -1;
 	int st = 0;
-	if (p > 0) while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+	while (waitpid(p, &st, 0) < 0) if (errno != EINTR) return -1;
 	return st;
 }
 
@@ -511,6 +517,22 @@ static void rec_start(void)
 	if (n >= 0) free(list);
 	char board[32] = "", slot[8] = "";
 	read_str("/etc/banana/board", board, sizeof board);
+	if (strcmp(board, "rgds") != 0 && strcmp(board, "rgds-plus") != 0) {
+		char model[128] = "";
+		read_str("/proc/device-tree/model", model, sizeof model);
+		if (!model[0])
+			read_str("/sys/firmware/devicetree/base/model", model, sizeof model);
+		for (char *p = model; *p; p++)
+			if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+		if (strstr(model, "plus")) snprintf(board, sizeof board, "rgds-plus");
+		else if (strstr(model, "rg ds")) snprintf(board, sizeof board, "rgds");
+		else {
+			char cmdline[512] = "";
+			read_str("/proc/cmdline", cmdline, sizeof cmdline);
+			if (strstr(cmdline, "banana.board=rgds-plus")) snprintf(board, sizeof board, "rgds-plus");
+			else if (strstr(cmdline, "banana.board=rgds")) snprintf(board, sizeof board, "rgds");
+		}
+	}
 	read_str("/run/banana/slot", slot, sizeof slot);
 	char head[256];
 	int k = snprintf(head, sizeof head, "# BananaOS flight recorder: %s, slot %s, %04d-%02d-%02d\n"
@@ -543,7 +565,7 @@ static const char *key_name(int code)
 	case KEY_POWER: return "power"; case KEY_VOLUMEUP: return "volume-up"; case KEY_VOLUMEDOWN: return "volume-down";
 	case BTN_SOUTH: return "b"; case BTN_EAST: return "a";	/* (the RG DS pad: A is BTN_EAST, B BTN_SOUTH, as banana-ui reads them) */ case BTN_NORTH: return "x"; case BTN_WEST: return "y";
 	case BTN_TL: return "l"; case BTN_TR: return "r"; case BTN_TL2: return "l2"; case BTN_TR2: return "r2";
-	case BTN_SELECT: return "select"; case BTN_START: return "start"; case BTN_MODE: return "f"; case BTN_Z: return "back";
+	case BTN_SELECT: return "select"; case BTN_START: return "start"; case BTN_MODE: case KEY_F11: return "f"; case BTN_Z: return "back";
 	case BTN_THUMBL: return "l3"; case BTN_THUMBR: return "r3";
 	case BTN_DPAD_UP: return "up"; case BTN_DPAD_DOWN: return "down"; case BTN_DPAD_LEFT: return "left"; case BTN_DPAD_RIGHT: return "right";
 	}
@@ -634,6 +656,94 @@ static int transfer_hold(void)
 	return st != 'T' && st != 't' && st != 'Z';
 }
 
+static int idle_held(void)
+{
+	return pid_of("/run/banana/awake.pid") || pid_of("/run/banana/files.pid") || transfer_hold();
+}
+
+/* Wi-Fi's power saving, on the RG DDS only: on while the menu is dimmed and nothing runs, off otherwise (it delays what
+ * the handheld receives). An SSH copy or a stream leaves no pid file, so the traffic itself says when to stop: the
+ * first packet turns it off, and it is tried again WIFI_AGAIN seconds later. Not a neighbour check, a ping or a
+ * multicast report: the link's upkeep comes about once a minute, and one of those must not end the saving. A new
+ * association (libexec/banana/wifi turns the saving off then) asks for an address, which is a packet like any other */
+#define WIFI_QUIET 3	/* this long without a packet before it is turned on */
+#define WIFI_AGAIN 30
+static int wifi_dds, wifi_fd = -1, wifi_saved;
+static double wifi_due, wifi_again;
+
+/* a socket that is readable once a packet that counts was received or sent */
+static int wifi_watch(void)
+{
+	const char *test = getenv("BANANAD_TEST_TRAFFIC");
+	if (test) return open(test, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	struct sockaddr_ll addr = { .sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ALL), .sll_ifindex = (int)if_nametoindex("wlan0") };
+	if (!addr.sll_ifindex || read_int("/sys/class/net/wlan0/carrier", 0) != 1) return -1;
+	/* (protocol 0 until the filter is on: nothing gets in before it) */
+	int fd = socket(AF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0) return -1;
+	struct sock_filter code[] = {
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, SKF_AD_OFF + SKF_AD_PKTTYPE),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_HOST, 1, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PACKET_OUTGOING, 0, 11),
+		BPF_STMT(BPF_LD | BPF_H | BPF_ABS, SKF_AD_OFF + SKF_AD_PROTOCOL),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_ARP, 9, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_IP, 0, 3),
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 9),			/* IPv4: the protocol */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1, 6, 0),		/* ICMP */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 2, 5, 4),		/* IGMP */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_IPV6, 0, 3),
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 6),			/* IPv6: the next header */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 58, 2, 0),		/* ICMPv6 */
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),		/* hop-by-hop: a multicast report */
+		BPF_STMT(BPF_RET | BPF_K, 1),
+		BPF_STMT(BPF_RET | BPF_K, 0),
+	};
+	struct sock_fprog filter = { .len = sizeof code / sizeof code[0], .filter = code };
+	if (setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &filter, sizeof filter) || bind(fd, (struct sockaddr *)&addr, sizeof addr)) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int wifi_set(int on)
+{
+	/* (the limit: the keys wait for this) */
+	char *args[] = { "timeout", "2", "iw", "dev", "wlan0", "set", "power_save", on ? "on" : "off", NULL };
+	return run(args) == 0;
+}
+
+/* normal latency; not tried again before "again" */
+static void wifi_cancel(double again)
+{
+	if (wifi_fd >= 0) close(wifi_fd);
+	wifi_fd = -1;
+	wifi_due = 0;
+	wifi_again = again;
+	if (wifi_saved && !wifi_set(0)) {	/* (still on: wifi_step asks again) */
+		say("Wi-Fi: power saving could not be turned off");
+		wifi_again = mono() + 5;
+	} else wifi_saved = 0;
+}
+
+static void wifi_step(int idle, double now)
+{
+	if (wifi_saved && wifi_fd < 0) {	/* it could not be turned off */
+		if (now >= wifi_again) wifi_cancel(now + WIFI_AGAIN);
+	} else if (!idle) {
+		if (wifi_fd >= 0 || wifi_again > 0) wifi_cancel(0);
+	} else if (wifi_fd < 0) {
+		if (now < wifi_again) return;
+		wifi_fd = wifi_watch();
+		if (wifi_fd >= 0) wifi_due = now + WIFI_QUIET;
+		else wifi_again = now + WIFI_AGAIN;	/* (no network) */
+	} else if (wifi_due > 0 && now >= wifi_due) {
+		wifi_due = 0;
+		wifi_saved = 1;	/* (also when iw failed halfway: turned off again then) */
+		if (!wifi_set(1)) wifi_cancel(now + WIFI_AGAIN);
+	}
+}
+
 /* /run/banana/panel-off (one-panel): the backlight of the panel a game leaves dark, and on a second line, for a
  * launcher that asked one_panel_dark to follow the game (run-port), that panel's DRM connector ("DSI-1"). 0 if none */
 static int panel_off_read(char *bl, size_t bln, char *conn, size_t connn)
@@ -670,7 +780,21 @@ static int connector_drawn(const char *name)
 {
 	const char *test = getenv("BANANAD_TEST_PANEL_DRAWN");
 	if (test) return read_int(test, -1);
-	int fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+	/* A firmware framebuffer can own card0. Follow the card exposing this DSI connector. */
+	DIR *cards = opendir("/sys/class/drm");
+	if (!cards) return -1;
+	int fd = -1;
+	struct dirent *entry;
+	while ((entry = readdir(cards))) {
+		unsigned int index;
+		int start = 0;
+		if (sscanf(entry->d_name, "card%u-%n", &index, &start) != 1 || !start || strcmp(entry->d_name + start, name)) continue;
+		char path[48];
+		snprintf(path, sizeof path, "/dev/dri/card%u", index);
+		fd = open(path, O_RDWR | O_CLOEXEC);
+		break;
+	}
+	closedir(cards);
 	if (fd < 0) return -1;
 	ioctl(fd, DRM_IOCTL_DROP_MASTER, 0);	/* (EINVAL when it wasn't master: nothing to drop) */
 	int r = -1;
@@ -678,7 +802,7 @@ static int connector_drawn(const char *name)
 	struct drm_mode_card_res res = { 0 };
 	if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) == 0 && res.count_connectors <= 16) {
 		struct drm_mode_card_res list = { .connector_id_ptr = (uintptr_t)ids, .count_connectors = res.count_connectors };
-		if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &list) == 0)
+		if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &list) == 0 && list.count_connectors <= res.count_connectors)
 			for (uint32_t i = 0; i < list.count_connectors && r < 0; i++) {
 				/* (no modes asked for: a client that isn't master gets no forced probe) */
 				struct drm_mode_get_connector c = { .connector_id = ids[i] };
@@ -1196,6 +1320,7 @@ static void suspend_now(const char *why)
 {
 	/* (stopping: a TERM the loop took while it was busy, the stop next: no sleep before it) */
 	if (powering_off() || stopping) { static int told; if (!told++) say("no sleep (%s): shutting down", why); return; }
+	wifi_cancel(0);
 	term_to_loop = 0;	/* (a TERM while asleep or dark: gone at once, see on_term) */
 	double t0 = mono();
 	/* the panels dark first: the pre-sleep hooks (Wi-Fi down and its driver unloaded, Bluetooth down) take ~2 s on the
@@ -1228,7 +1353,16 @@ static void suspend_now(const char *why)
 		 * Dark and awake instead, the game still paused, until the lid opens or the power button is pressed (back as
 		 * from a sleep), or the charger is pulled out (then a real sleep). Since 0.4.2 a power-button sleep too, not
 		 * only the lid's (#8: the light went out when the handheld was put to sleep on the charger). */
-		if (charger_online()) {
+		int plugged = charger_online();
+		/* A download may have started while the pre-sleep hooks or sync ran. Only idle sleep yields to it, not a
+		 * button press, a lid close or a battery-check wake, nor a handheld already dark on the charger. The lid as
+		 * it is now: shut meanwhile, the panels stay dark (its event is drained below). */
+		if (!cycles && !strcmp(why, "idle") && !(plugged && dark) && idle_held()) {
+			read_lid();
+			woke = "job started before idle suspend";
+			break;
+		}
+		if (plugged) {
 			dark_active = 1;
 			/* (no Power off after sleeping here: nothing drains, the charging light would go out, and the handheld is
 			 * picked up charged; unplugged, the deadline starts at the real sleep) */
@@ -1382,6 +1516,7 @@ static void suspend_now(const char *why)
 
 static void shutdown_now(const char *why)
 {
+	wifi_cancel(0);
 	term_to_loop = 0;	/* (a TERM during its wait for the game: gone at once) */
 	say("shutting down (%s)", why);
 	shutting_down = 1;
@@ -1413,7 +1548,9 @@ static void shutdown_now(const char *why)
 static double save_volume_at, save_backlight_at;	/* debounced: written a moment after the last key */
 
 /* ---- sound: which card plays ----------------------------------------------------------------------------------- */
-static int card_codec = -1, card_speaker = -1, card_play = 0;	/* rk817; aw88166 (RG DS Plus only); the one playing */
+static int card_codec = -1, card_speaker = -1, card_play = 0, card_dds;	/* card_codec: RK codec (or single unknown card); card_speaker: Plus amps */
+static int dds_route_device = -1;
+
 #define BT_AUDIO_DIR "/run/banana/bt"
 static char bt_mac[18], bt_pcm[160];	/* Bluetooth headphones playing now ("" none): their address, bluez-alsa's PCM */
 
@@ -1447,7 +1584,10 @@ static void audio_find_cards(void)
 		if (sscanf(ln, " %d [", &n) != 1) continue;
 		for (char *c = ln; *c; c++) *c = (char)tolower((unsigned char)*c);
 		if (strstr(ln, "aw88166")) card_speaker = n;
-		else if (strstr(ln, "rk817") && card_codec < 0) card_codec = n;
+		else if (strstr(ln, "anbernicrgdds")) {
+			card_dds = 1;
+			card_codec = card_speaker = n;
+		} else if (strstr(ln, "rk817") && card_codec < 0) card_codec = n;
 	}
 	fclose(f);
 	/* a card that isn't the rk817 or the aw88166 (a USB sound card alone): the first one; none at all stays -1 */
@@ -1467,11 +1607,24 @@ static void audio_route(void)
 	 * not back yet: the codec with no speaker on it (the RG DS's amplifier switched off; on the Plus the rk817 drives
 	 * only the jack), so a game plays on at its pace, through a real device's clock, and nothing comes out loud */
 	int hold = !bt && access(BT_AUDIO_DIR "/hold", F_OK) == 0;
-	card_play = card_speaker >= 0 && !headphones && !hold ? card_speaker : card_codec;
-	rec("audio", "sound to the %s", card_play < 0 ? "null device (no card)" : card_play == card_speaker ? "speakers" : headphones ? "headphones" : "codec");
+	card_play = card_speaker >= 0 && (!headphones || card_dds) && !hold ? card_speaker : card_codec;
+	rec("audio", "sound to the %s", card_play < 0 ? "null device (no card)" : card_dds ? headphones ? "headphones" : "speakers" : card_play == card_speaker ? "speakers" : headphones ? "headphones" : "codec");
+	int play_device = card_dds && (headphones || hold) ? 1 : 0;
+	int capture_device = card_dds ? 2 : 0;
+	const char *dds_mixer = (headphones || hold) ? "HPHL|HPHR" : "Left PCM|Right PCM";
+	if (card_dds && dds_route_device != play_device) {
+		char *route = play_device ? "Headphones" : "Speaker";
+		char *argv[] = { "alsaucm", "-c", "AnbernicRGDDS", "set", "_verb", "HiFi",
+			"set", "_enadev", "Mic", "set", "_enadev", route, NULL };
+		if (run(argv) == 0) dds_route_device = play_device;
+		else {
+			dds_route_device = -1;
+			say("DDS: cannot activate the %s UCM route", route);
+		}
+	}
 	/* the RG DS: one card, whose HP output feeds both the jack and the speaker amplifier; the amplifier is the card's
 	 * "Internal Speakers Switch" (a pin switch), off while headphones are in, or the speakers play along (#13) */
-	if (card_speaker < 0 && card_codec >= 0) {
+	if (!card_dds && card_speaker < 0 && card_codec >= 0) {
 		char c[16];
 		snprintf(c, sizeof c, "%d", card_codec);
 		char *argv[] = { "amixer", "-q", "-c", c, "cset", "name=Internal Speakers Switch", headphones || hold ? "off" : "on", NULL };
@@ -1498,16 +1651,17 @@ static void audio_route(void)
 	 * path in the config, so a program with its own libasound (a port's, whose plugin folder may be elsewhere) finds
 	 * it too instead of failing to open the speakers. */
 	static const char eq_lib[] = "/usr/lib/alsa-lib/libasound_module_pcm_banana_eq.so";
-	const int speakers = !bt && !hold && card_play >= 0 && (card_play == card_speaker || (card_speaker < 0 && !headphones));
+	const int speakers = !bt && !hold && card_play >= 0 &&
+		(card_dds ? !headphones : card_play == card_speaker || (card_speaker < 0 && !headphones));
 	const int eq = speakers && access(eq_lib, R_OK) == 0;
 	/* Bluetooth headphones first: bluez-alsa's PCM plugin (A2DP), plug converting the rest; the microphone stays the
 	 * rk817's */
 	if (bt)
 		snprintf(play, sizeof play, "{ type plug slave.pcm { type bluealsa device \"%s\" profile \"a2dp\" } }", bt_mac);
 	else if (eq)
-		snprintf(play, sizeof play, "{ type plug slave { pcm { type banana_eq slave.pcm \"hw:%d\" } format S16_LE channels 2 rate 48000 } }", card_play);
+		snprintf(play, sizeof play, "{ type plug slave { pcm { type banana_eq slave.pcm \"hw:%d,%d\" } format S16_LE channels 2 rate 48000 } }", card_play, play_device);
 	else if (card_play >= 0)
-		snprintf(play, sizeof play, "{ type plug slave { pcm \"hw:%d\" format S16_LE channels 2 rate 48000 } }", card_play);
+		snprintf(play, sizeof play, "{ type plug slave { pcm \"hw:%d,%d\" format S16_LE channels 2 rate 48000 } }", card_play, play_device);
 	else
 		snprintf(play, sizeof play, "\"null\"");
 	if (card_codec >= 0)
@@ -1515,7 +1669,7 @@ static void audio_route(void)
 		 * where the microphone is, as it is. The plug's own way is the two channels' average: half the level when the
 		 * right one is silent, and nothing at all when it is the left one's mirror, as a differential input's can
 		 * be: "the game only hears me when I shout", #14) */
-		snprintf(cap, sizeof cap, "{ type plug route_policy copy slave { pcm \"hw:%d\" format S16_LE channels 2 rate 48000 } }", card_codec);
+		snprintf(cap, sizeof cap, "{ type plug route_policy copy slave { pcm \"hw:%d,%d\" format S16_LE channels 2 rate 48000 } }", card_codec, capture_device);
 	else
 		snprintf(cap, sizeof cap, "\"null\"");
 	const char *where = bt ? "Bluetooth headphones" : hold ? "nowhere: Bluetooth headphones being called back"
@@ -1544,7 +1698,7 @@ static void audio_route(void)
 	f = fopen("/run/banana/mixer.new", "w");
 	if (f) {
 		if (bt) fprintf(f, "bluealsa %s\n", bt_pcm);	/* (the volume script: the headphones' own volume) */
-		else fprintf(f, "%d %s\n", card_play, strcmp(cfg.mixer, "auto") ? cfg.mixer : card_play == card_speaker ? "PCM" : "Master");
+		else fprintf(f, "%d %s\n", card_play, strcmp(cfg.mixer, "auto") ? cfg.mixer : card_dds ? dds_mixer : card_play == card_speaker ? "PCM" : "Master");
 		fclose(f);
 		rename("/run/banana/mixer.new", "/run/banana/mixer");
 	}
@@ -1564,7 +1718,7 @@ static void audio_route(void)
 static void audio_setup(void)
 {
 	audio_find_cards();
-	if (card_codec < 0) { audio_route(); return; }	/* no sound card at all (QEMU): nothing to set */
+	if (card_codec < 0 || card_dds) { audio_route(); return; }	/* DDS uses its WCD/MI2S PCM devices, not RK817 mixer controls */
 	char c[16];
 	snprintf(c, sizeof c, "%d", card_codec);
 	/* the rk817's output path: HP drives both its jack and (on the RG DS) the speaker amplifier */
@@ -1593,6 +1747,8 @@ static void audio_setup(void)
  * pressed meanwhile wait for it (a restore after a press would undo the press). (Closed PR #86's, without its wait
  * for the sound in rcS.) */
 static int sound_ready, volume_pending;
+static int sound_card_known;
+static double sound_retry_at;
 
 /* a boot milestone in /run/banana/boot-times, as rcS's mark() writes them (logs/boot.txt) */
 static void boot_mark(const char *what)
@@ -1616,9 +1772,15 @@ static void sound_setup(void)
 
 static void sound_start(void)
 {
+	sound_card_known = card_codec >= 0;
 	pid_t p = fork();
 	if (p == 0) { sound_setup(); _exit(0); }
-	if (p < 0) { sound_setup(); sound_ready = 1; return; }	/* (no fork: in line, as before) */
+	if (p < 0) {
+		sound_setup();
+		sound_ready = 1;
+		sound_retry_at = card_codec < 0 ? mono() + 5.0 : 0;
+		return;	/* (no fork: in line, as before) */
+	}
 	sound_child = p;
 }
 
@@ -1627,16 +1789,36 @@ static void volume(int dir);
  * knows them, whatever changed while it ran), then the volume steps that waited */
 static void sound_poll(void)
 {
-	if (sound_child <= 0) return;
-	pid_t r = waitpid(sound_child, NULL, WNOHANG);
-	if (r == 0 || (r < 0 && errno == EINTR)) return;	/* still running (any other answer: it is gone, go on) */
-	sound_child = 0;
-	sound_ready = 1;
-	audio_find_cards();
-	audio_route();
-	boot_mark("bananad: sound ready");
-	for (; volume_pending > 0; volume_pending--) volume(1);
-	for (; volume_pending < 0; volume_pending++) volume(-1);
+	if (sound_child > 0) {
+		pid_t r = waitpid(sound_child, NULL, WNOHANG);
+		if (r == 0 || (r < 0 && errno == EINTR)) return;	/* still running (any other answer: it is gone, go on) */
+		sound_child = 0;
+		sound_ready = 1;
+		audio_find_cards();
+		/* The DSP can register its card after initial sound setup. Re-run setup once the parent discovers it. */
+		if (card_codec >= 0 && !sound_card_known) {
+			sound_retry_at = 0;
+			sound_ready = 0;
+			sound_start();
+			return;
+		}
+		audio_route();
+		sound_retry_at = card_codec < 0 ? mono() + 5.0 : 0;
+		boot_mark("bananad: sound ready");
+		for (; volume_pending > 0; volume_pending--) volume(1);
+		for (; volume_pending < 0; volume_pending++) volume(-1);
+		return;
+	}
+	if (sound_retry_at > 0 && mono() >= sound_retry_at) {
+		sound_retry_at = mono() + 5.0;
+		int had_card = card_codec >= 0;
+		audio_find_cards();
+		if (!had_card && card_codec >= 0) {
+			sound_retry_at = 0;
+			sound_ready = 0;
+			sound_start();
+		}
+	}
 }
 
 static void volume(int dir)
@@ -1687,10 +1869,18 @@ static void brightness(int dir)
 /* The two panels' backlights, each its own level (N2): backlight1 lights the top panel (dsi1, DSI-2), backlight0 the
  * bottom one (dsi0, DSI-1), as the device trees of both handhelds have it. The level kept in /data/banana/backlight is
  * "<top> <bottom>" in thousandths of the maximum; a file with one number (before 0.4.2) is both. */
-static const char *BL[2] = { "backlight1", "backlight0" };	/* top, bottom */
+static const char *BL[2];	/* top, bottom: the RG DS's backlight1/backlight0, the RG DDS's backlight-top/backlight-bottom */
+static void bl_names(void)
+{
+	if (BL[0]) return;
+	const int dds = access("/sys/class/backlight/backlight-top", F_OK) == 0;
+	BL[0] = dds ? "backlight-top" : "backlight1";
+	BL[1] = dds ? "backlight-bottom" : "backlight0";
+}
 static void backlight_set_one(int i, int pm)
 {
 	char p[96], v[32];
+	bl_names();
 	snprintf(p, sizeof p, "/sys/class/backlight/%s/max_brightness", BL[i]);
 	int max = read_int(p, 0);
 	if (max <= 0) return;
@@ -1722,6 +1912,7 @@ static int read_pair(const char *path, int *top, int *bottom)
 static int backlight_permille(int i)
 {
 	char p[96];
+	bl_names();
 	snprintf(p, sizeof p, "/sys/class/backlight/%s/max_brightness", BL[i]);
 	int max = read_int(p, 0);
 	snprintf(p, sizeof p, "/sys/class/backlight/%s/brightness", BL[i]);
@@ -1734,6 +1925,7 @@ static int backlight_permille(int i)
 static void find_bottom_bl(void)
 {
 	char path[96];
+	bl_names();
 	snprintf(path, sizeof path, "/sys/class/backlight/%s", BL[1]);
 	if (access(path, F_OK)) return;
 	snprintf(bottom_bl, sizeof bottom_bl, "%s", BL[1]);
@@ -2053,15 +2245,28 @@ static int uevent_read(int fd)
 	return hit;
 }
 
+/* charger_online() for the idle sleep, which asks on every turn of the main loop: a "yes" is good for 5 s. On the
+ * RG DDS each look is a message to the audio DSP and back, five a second for as long as the dimmed menu charged. The
+ * kernel's word of a change on the supplies ends it at once */
+static double charging_until;
+static int charging_lately(double now)
+{
+	if (now < charging_until) return 1;
+	if (!charger_online()) return 0;
+	charging_until = now + 5;
+	return 1;
+}
+
 /* ---- input the idle timers can't hear on devfd ------------------------------------------------------------------
  * The timers count from the last input, and devfd carries only keys and switches: the touchscreen's and the sticks'
  * motion woke bananad 60-200 times a second (open_inputs). But a DS game played with the stylus alone, or a stick
  * alone, isn't idle. Each touchscreen and stick gets a second descriptor that takes only EV_ABS, stamped with the
  * monotonic clock and never polled: quiet_scan() reads what piled up when the timers are looked at, and moves
  * last_input to the newest touch, or the newest time a stick was pushed at least halfway out (not its jitter round
- * the centre; a stick held out counts as now). */
-#define QUIET_AXES 4
-static const int quiet_axis[QUIET_AXES] = { ABS_X, ABS_Y, ABS_RX, ABS_RY };
+ * the centre; a stick held out counts as now). The RG DDS's d-pad is a hat, two axes and no keys: it is heard here
+ * too, or the menu dimmed and slept under it. */
+#define QUIET_AXES 6
+static const int quiet_axis[QUIET_AXES] = { ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_HAT0X, ABS_HAT0Y };
 static struct quiet { int fd, touch; int lo[QUIET_AXES], hi[QUIET_AXES]; int x, y, down, pend; } quiet[MAXDEV];
 static int nquiet;
 
@@ -2168,14 +2373,14 @@ static void read_held(void)
 		FILE *f = fopen(test_keys, "r");
 		if (!f) return;
 		known = 1;
-		for (int c; fscanf(f, "%d", &c) == 1; ) { power |= c == KEY_POWER; fn |= c == BTN_MODE; sel |= c == BTN_SELECT; }
+		for (int c; fscanf(f, "%d", &c) == 1; ) { power |= c == KEY_POWER; fn |= c == BTN_MODE || c == KEY_F11; sel |= c == BTN_SELECT; }
 		fclose(f);
 	}
 	for (int i = 0; i < ndev && !test_keys; i++) {
 		unsigned long keys[(KEY_CNT + 8 * sizeof(long) - 1) / (8 * sizeof(long))] = { 0 };
 		if (ioctl(devfd[i], EVIOCGKEY(sizeof keys), keys) < 0) continue;
 		known = 1;
-		power |= test_bit(keys, KEY_POWER); fn |= test_bit(keys, BTN_MODE); sel |= test_bit(keys, BTN_SELECT);
+		power |= test_bit(keys, KEY_POWER); fn |= test_bit(keys, BTN_MODE) || test_bit(keys, KEY_F11); sel |= test_bit(keys, BTN_SELECT);
 	}
 	if (!known) return;
 	if (power_down && !power) { power_down = 0; say("the power button's release was lost while the input devices were opened again: not held"); }
@@ -2296,7 +2501,7 @@ static void handle(const struct input_event *e)
 		last_repeat = now;
 	}
 	switch (e->code) {
-	case BTN_MODE: fn_held = e->value; break;
+	case BTN_MODE: case KEY_F11: fn_held = e->value; break;
 	/* (with F held they are RetroArch's own hotkeys: F + L2 rewinds) */
 	case BTN_TL2: if (e->value == 1 && !fn_held) ra_button("l2"); break;
 	case BTN_TR2: if (e->value == 1 && !fn_held) ra_button("r2"); break;
@@ -2479,6 +2684,10 @@ int main(int argc, char **argv)
 		/* Bluetooth headphones coming and going (its own folder: nothing else written in /run/banana wakes us) */
 		wd_bt = inotify_add_watch(ino, BT_AUDIO_DIR, IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE);
 	}
+	char board[32];
+	read_str("/etc/banana/board", board, sizeof board);
+	wifi_dds = !strcmp(board, "rgdds");
+	if (wifi_dds && read_int("/sys/class/net/wlan0/carrier", 0) == 1) wifi_set(0);	/* (left on by a bananad that was killed) */
 	unlink("/run/banana/bananad-ready");
 	open_inputs();
 	headphones = headphones_in();
@@ -2501,7 +2710,7 @@ int main(int argc, char **argv)
 
 	for (;;) {
 		term_to_loop = 1;	/* (again after a sleep or a shutdown_now that came back here) */
-		struct pollfd pf[MAXDEV + 3];
+		struct pollfd pf[MAXDEV + 4];
 		int n = 0;
 		for (int i = 0; i < ndev; i++) pf[n++] = (struct pollfd){ devfd[i], POLLIN, 0 };
 		int ino_at = -1, uev_at = -1, rs_at = -1;
@@ -2515,8 +2724,16 @@ int main(int argc, char **argv)
 		/* a job that must not be slept through (banana-scrape's downloads: its pid in /run/banana/awake.pid; a Files
 		 * job's: banana-ui's in /run/banana/files.pid; a download of Files': transfer_hold); looked at again every 5 s,
 		 * so the idle sleep, or the lid's, comes once it is over */
-		int awake = pid_of("/run/banana/awake.pid") != 0 || pid_of("/run/banana/files.pid") != 0 || transfer_hold();
+		int awake = idle_held();
 		if (awake && wait > 5) wait = 5;
+		int wifi_at = -1;
+		if (wifi_dds) {
+			wifi_step(dimmed && !game && !awake && !lid_closed && !powering_off() && !pid_of("/run/banana/game.starting") &&
+			          !pid_of("/run/banana/transfer.pid"), tnow);
+			if (wifi_fd >= 0) { wifi_at = n; pf[n++] = (struct pollfd){ wifi_fd, POLLIN, 0 }; }
+			if (wifi_due > 0 && wifi_due - tnow < wait) wait = wifi_due - tnow;
+			if (wifi_saved && wifi_fd < 0 && wifi_again - tnow < wait) wait = wifi_again - tnow;
+		}
 		/* (only deadlines still ahead: one already passed was acted on after the last poll, or is held back by what
 		 * the action checks (the charger, the lid, no backlight) and a uevent or an input event brings it back; counted
 		 * here it spun this loop every 20 ms, on the charger for as long as the menu sat idle) */
@@ -2549,9 +2766,11 @@ int main(int argc, char **argv)
 		if (!stopping && !reload) ppoll(pf, n, &ts, &sigs_before);
 		sigprocmask(SIG_SETMASK, &sigs_before, NULL);
 		double now = mono();
+		if (wifi_at >= 0 && pf[wifi_at].revents) wifi_cancel(now + WIFI_AGAIN);
 		sound_poll();
 		if (stopping) {	/* a restart or a turn-off from the menu, an update: banana-ui's last events, then the card's copy */
 			if (rs_at >= 0) rec_sock_read(recsock);
+			wifi_cancel(0);
 			rec("bananad", "stopped (the handheld restarts or turns off)");
 			rec_flush();
 			exit(0);
@@ -2578,7 +2797,7 @@ int main(int argc, char **argv)
 			while ((r = read(devfd[i], ev, sizeof ev)) > 0)
 				for (int k = 0; k < r / (ssize_t)sizeof ev[0]; k++) handle(&ev[k]);
 		}
-		if (uev_at >= 0 && (pf[uev_at].revents & POLLIN) && uevent_read(uev)) { leds_update(); rec_charger(); }
+		if (uev_at >= 0 && (pf[uev_at].revents & POLLIN) && uevent_read(uev)) { charging_until = 0; leds_update(); rec_charger(); }
 		if (rs_at >= 0 && (pf[rs_at].revents & POLLIN)) rec_sock_read(recsock);
 		save_settings(now);
 		if (ino_at >= 0 && (pf[ino_at].revents & POLLIN)) {
@@ -2609,9 +2828,11 @@ int main(int argc, char **argv)
 		if (quiet_scan()) undim();
 		if (recst.on && now >= recst.flush_at) { rec_flush(); recst.flush_at = now + 30; }
 		if (cfg.dim_min > 0 && !dimmed && !game && !lid_closed && now - last_input >= cfg.dim_min * 60.0) dim();
-		/* (not while charging: a sleep would put the charging light out; the menu stays dimmed instead) */
-		if (cfg.autosleep_min > 0 && !game && now - last_input >= cfg.autosleep_min * 60.0 && !charger_online() &&
-		    !pid_of("/run/banana/awake.pid") && !pid_of("/run/banana/files.pid") && !transfer_hold())
+		/* (not while charging: a sleep would put the charging light out; the menu stays dimmed instead)
+		 * A held, dimmed menu wakes every 200 ms. Don't ask the DSP about charging until sleep is possible.
+		 * Recheck after the charger query: a job could have started while it blocked. */
+		if (cfg.autosleep_min > 0 && !game && now - last_input >= cfg.autosleep_min * 60.0 &&
+		    !idle_held() && !charging_lately(now) && !idle_held())
 			suspend_now("idle");
 		if (lid_sleep_at > 0 && now >= lid_sleep_at) { lid_sleep_at = 0; if (lid_closed) suspend_now("lid closed"); }
 		if (menu_sleep_at > 0 && now >= menu_sleep_at) { menu_sleep_at = 0; suspend_now("the menu's Sleep"); }

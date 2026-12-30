@@ -37,9 +37,11 @@
 #include "vkbd.h"
 #include "colors.h"
 #include "zip.h"
+#include "buzz.h"
 #include "sound.h"
 #include "menu.h"
 #include "carts.h"
+#include "homegrid.h"
 #include "layout.h"
 #include "nas.h"
 #include "gamesync.h"
@@ -374,6 +376,7 @@ struct Options
 	std::string theme;		// --theme FILE: that theme's .json instead of the settings' (a theme being made)
 	std::string brand;		// --brand TEXT: beside the logo, as the device's version file makes it ("Alpha 0.5.3"; headless)
 	int w = 640, h = 480;
+	int topW = 0;	// --top-width N: the top screen wider than the bottom (the RG DDS: 960x720 below, 1200 above; headless)
 };
 
 static std::string envOr(const char* name, const std::string& def)
@@ -1297,11 +1300,52 @@ static void drawTimeLeft(Library& lib, const Menu& ui, Settings& settings)
 	settings.timeLeftPill((left + 59) / 60, x, y, room);
 }
 
+// The boot animation's and the arrival's frames: the menus' frame (contentWidth() wide), put on the screens centred
+// (SoftBackend::putContent). Made once: a frame each refresh allocates nothing
+struct ContentFrames
+{
+	std::vector<uint32_t> px[2];
+	uint32_t* top(SoftBackend& be) { return get(be, 0); }
+	uint32_t* bot(SoftBackend& be) { return get(be, 1); }
+	uint32_t* get(SoftBackend& be, int sc) { px[sc].resize((size_t)be.contentWidth() * be.height()); return px[sc].data(); }
+	void show(SoftBackend& be) { for (int sc = 0; sc < 2; sc++) be.putContent(sc, px[sc].data()); }
+	void take(SoftBackend& be) { for (int sc = 0; sc < 2; sc++) be.getContent(sc, get(be, sc)); }
+};
+static ContentFrames gContent;
+
+// the button a tap in the menu stands for (Menu::takeTapKey)
+static Key tappedKey(const std::string& k)
+{
+	return k == "a" ? Key::A : k == "x" ? Key::X : k == "start" ? Key::START : k == "select" ? Key::SELECT : Key::NONE;
+}
+
+// what else a menu asks for (Menu::takeTapKey): an app started, a game's page, a folder's name typed. false: another key
+static bool askedPage(const std::string& k, Host& lib, Menu& ui, Settings& sv)
+{
+	if (k == "name") { sv.openFolderName(ui.askedName()); return true; }
+	if (k != "app" && k != "options") return false;
+	const int g = ui.askedGame();
+	if (g < 0 || g >= lib.gameCount()) return true;
+	if (k == "app")
+	{
+		if (!openPage(sv, internalPage(lib.systemOf(g)))) lib.launch(g);
+		return true;
+	}
+	if (lib.parentalOn()) return true;	// (it deletes and renames)
+	const std::string& path = lib.gameAt(g).path;
+	const std::string key = lib.gameKey(g);
+	const auto t = lib.gameTitles(key);
+	sv.openGame(lib.gameAt(g).title, path.substr(path.rfind('/') + 1), lib.systemOf(g).id == "nds", key, t.name, t.sort, path, lib.gameAt(g).scraped,
+		lib.systemOf(g).id, lib.systemOf(g).folder);
+	return true;
+}
+
 static int runHeadless(const Options& o, Host& lib, const std::string& variant, const std::string& theme)
 {
-	SoftBackend be(o.w, o.h);
+	SoftBackend be(o.topW > 0 ? o.topW : o.w, o.w, o.h);
 	std::string layout = themePath(theme);
 	std::unique_ptr<Menu> uiPtr(theme == "carts" ? (Menu*)new CartMenu(&lib, &be, o.banana + "/fonts", o.h / 480.0f)
+		: theme == "grid" ? (Menu*)new HomeGrid(&lib, &be, o.assets + "/fonts", o.data + "/home-grid.conf", o.h / 480.0f)
 		: isLayoutTheme(layout) ? (Menu*)new LayoutMenu(&lib, &be, layout, o.h / 480.0f, o.assets + "/fonts", o.banana + "/fonts")
 		: new RndsMenu(&lib, &be, o.assets, o.h / 480.0f, variant));
 	Menu& ui = *uiPtr;
@@ -1311,14 +1355,16 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 	auto settle = [&] { ui.update(now); ui.finishWork(); ui.update(now); };
 	auto save = [&](int s, const std::string& path)
 	{
-		std::vector<uint8_t> rgb((size_t)o.w * o.h * 3);
+		const int w = be.width(s);
+		std::vector<uint8_t> rgb((size_t)w * o.h * 3);
 		const uint32_t* p = be.pixels(s);
-		for (size_t i = 0; i < (size_t)o.w * o.h; i++) { rgb[i * 3] = (p[i] >> 16) & 255; rgb[i * 3 + 1] = (p[i] >> 8) & 255; rgb[i * 3 + 2] = p[i] & 255; }
-		return stbi_write_png(path.c_str(), o.w, o.h, 3, rgb.data(), o.w * 3) != 0;
+		for (size_t i = 0; i < (size_t)w * o.h; i++) { rgb[i * 3] = (p[i] >> 16) & 255; rgb[i * 3 + 1] = (p[i] >> 8) & 255; rgb[i * 3 + 2] = p[i] & 255; }
+		return stbi_write_png(path.c_str(), w, o.h, 3, rgb.data(), w * 3) != 0;
 	};
 	ui.setHome(0);
 	Settings settings(&be, o.assets, o.data, o.h / 480.0f, variant);
 	settings.setFontDir(o.banana + "/fonts");
+	settings.status = &lib;
 	settings.setVariant(theme);	// (as the handheld: a theme's look and fonts, Carts' and Glass' Inter)
 	settings.thumbArgs = "--assets " + shellQuote(o.assets) + " --splash " + shellQuote(o.splash) + " --banana " + shellQuote(o.banana) +
 		" --systems " + shellQuote(o.systems) + " --roms " + shellQuote(o.roms);
@@ -1520,6 +1566,18 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			if (it == keys.end()) { logf("unknown button %s", b.c_str()); return 2; }
 			if (low.hide(now)) logf("press %s: notice hidden", b.c_str());
 			if (gate.active()) { gate.press(it->second == Key::B ? 'b' : it->second == Key::A ? 'a' : it->second == Key::X ? 'x' : 0); gamePlays(); continue; }
+			rnds::UI::Button own;
+			if (!settings.isOpen() && ui.takesPress() && uiButton(it->second, own))
+			{
+				logf("press %s: the menu's own, %s", b.c_str(), ui.press(own) ? "used" : "unused");
+				std::string tk = ui.takeTapKey();
+				if (!tk.empty()) logf("press: key %s", tk.c_str());
+				if (tk == "select") settings.openSearch(lib.searchQuery());
+				else if (tk == "start") settings.open();
+				else if (askedPage(tk, lib, ui, settings)) {}
+				else if (tk == "a" && !(ui.view() == rnds::UI::HOME && openPage(settings, internalPage(lib.shelf(ui.systemIndex()).def)))) ui.press(rnds::UI::A);
+				continue;
+			}
 			// (as the handheld's own loop: no search and no settings while a game is being started, and X only on a game
 			// that is there - a search with no result has none; a script that did either crashed the test run)
 			if (!settings.isOpen() && ui.view() == rnds::UI::LAUNCH && (it->second == Key::SELECT || it->second == Key::START)) { logf("press %s: ignored (launching)", b.c_str()); continue; }
@@ -1570,6 +1628,7 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 					for (int i = 0; i < lib.gameCount(); i++) if (lib.gameAt(i).path == path) { ui.setLibrary(sys, i); break; }
 					logf("titles %s: \"%s\" / \"%s\"", settings.gameKey.c_str(), settings.gameName.c_str(), settings.gameSort.c_str());
 				}
+				if (r == Settings::NAMED) ui.named(settings.folderName);
 				if (r == Settings::DELETED) afterDelete(lib, ui, settings.deletedFiles);
 				if (r == Settings::CHANGED || r == Settings::THEME) rnds::endlessHome = readSettings(o.data)["home_endless"] != "off";
 				if (r == Settings::SHELVES) { lib.appsTile = readSettings(o.data)["apps_tile"] != "off"; afterShelves(lib, ui); }
@@ -1633,10 +1692,11 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			{
 				Splash sp;
 				if (!sp.load(o.splash, o.banana + "/banana-48.png", variant, o.w, o.h) || !ar.load(o.splash, o.w, o.h)) { logf("no splash assets in %s", o.splash.c_str()); return 1; }
-				sp.draw(be.canvas(0), be.canvas(1), Splash::INTRO_END, true);
-				ar.setStart(be.pixels(0), be.pixels(1));
+				sp.draw(gContent.top(be), gContent.bot(be), Splash::INTRO_END, true);
+				ar.setStart(gContent.top(be), gContent.bot(be));
 				settings.renderCard("Welcome to", "", 174, 26);
-				ar.setCaption(be.pixels(0));
+				be.getContent(0, gContent.top(be));
+				ar.setCaption(gContent.top(be));
 				ar.onCue = [](const std::string& c) { logf("arrival cue %s", c.c_str()); };
 				loaded = true;
 			}
@@ -1644,7 +1704,8 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			{
 				std::string name; double t = 0;
 				cs >> name >> t;
-				ar.draw(be.canvas(0), be.canvas(1), t);
+				ar.draw(gContent.top(be), gContent.bot(be), t);
+				gContent.show(be);
 				if (!save(0, o.headless + name + "-top.png") || !save(1, o.headless + name + "-bot.png")) return 1;
 				logf("arrival %s at %.0f ms", name.c_str(), t);
 			}
@@ -1661,7 +1722,8 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 					while (ph < 4 && t >= ends[ph]) ph++;
 					if (ar.still(t)) continue;
 					double t0 = nowMs();
-					ar.draw(be.canvas(0), be.canvas(1), t);
+					ar.draw(gContent.top(be), gContent.bot(be), t);
+					gContent.show(be);
 					double d = nowMs() - t0;
 					sum[ph] += d; worst[ph] = std::max(worst[ph], d); cnt[ph]++;
 					if (d > 12) over++;
@@ -1744,6 +1806,8 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 				if (!tk.empty()) logf("touch: key %s", tk.c_str());
 				if (tk == "select") settings.openSearch(lib.searchQuery());
 				else if (tk == "start") settings.open();
+				else if (askedPage(tk, lib, ui, settings)) {}
+				else if (tk == "a" && !(ui.view() == rnds::UI::HOME && openPage(settings, internalPage(lib.shelf(ui.systemIndex()).def)))) ui.press(rnds::UI::A);
 			}
 		}
 		else if (op == "touchdown" || op == "touchmove" || op == "touchup")
@@ -1764,6 +1828,7 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 				bool used = ui.touch(scr, x * k, y * k, false);
 				logf("touchup %.0f %.0f: %s, view %d sys %d game %d", x, y, used ? "used" : "unused",
 					(int)ui.view(), ui.systemIndex(), ui.gameIndex());
+				askedPage(ui.takeTapKey(), lib, ui, settings);
 			}
 		}
 		else if (op == "gamepanel")
@@ -2091,7 +2156,8 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			static Splash sp;
 			static bool loaded = false;
 			if (!loaded && !(loaded = sp.load(o.splash, o.banana + "/banana-48.png", variant, o.w, o.h))) { logf("no splash assets in %s", o.splash.c_str()); return 1; }
-			sp.draw(be.canvas(0), be.canvas(1), t, ready != 0);
+			sp.draw(gContent.top(be), gContent.bot(be), t, ready != 0);
+			gContent.show(be);
 			if (!save(0, o.headless + name + "-top.png") || !save(1, o.headless + name + "-bot.png")) return 1;
 			logf("splash %s at %.0f ms", name.c_str(), t);
 		}
@@ -2104,7 +2170,8 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			static bool loaded = false;
 			if (!loaded && !(loaded = sp.load(o.splash, o.banana + "/banana-48.png", variant, o.w, o.h))) { logf("no splash assets in %s", o.splash.c_str()); return 1; }
 			sp.onCue = [](const std::string& n) { logf("outro cue %s", n.c_str()); };
-			sp.drawOutro(be.canvas(0), be.canvas(1), t);
+			sp.drawOutro(gContent.top(be), gContent.bot(be), t);
+			gContent.show(be);
 			if (!save(0, o.headless + name + "-top.png") || !save(1, o.headless + name + "-bot.png")) return 1;
 			logf("outro %s at %.0f ms", name.c_str(), t);
 		}
@@ -2146,7 +2213,7 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			for (double d : dts) over += d > 16.7;
 			logf("bench: %d frames, %.2f ms average, %.2f ms p95, %d over 16.7 ms (composing the screens %.2f ms average)", n, n ? total / n : 0, p95, over, n ? be.composeMs / n : 0);
 			logf("bench: %d frames, %.2f ms average, %.2f ms worst (drawing %.2f / %.2f; the worker %.2f / %.2f), %d of %d screens unchanged, %.1f%% of pixels drawn again", n, total / n, worst,
-				draw / n, drawWorst, work / n, workWorst, be.skipped, 2 * n, 100.0 * be.redrawn / (2.0 * n * be.width() * be.height()));
+				draw / n, drawWorst, work / n, workWorst, be.skipped, 2 * n, 100.0 * be.redrawn / ((double)n * (be.width(0) + be.width(1)) * be.height()));
 		}
 		else if (!op.empty()) { logf("unknown command %s", op.c_str()); return 2; }
 		if (settings.isOpen()) { settings.update(now); settings.update(now); }
@@ -2252,6 +2319,12 @@ static void waitFlips(Display& disp, int sig)
 		if (p[0].revents & POLLIN) disp.handleEvents();
 	}
 }
+// both screens' whole pictures (each its own width)
+static void grab(SoftBackend& be, std::vector<uint32_t>* pic)
+{
+	for (int sc = 0; sc < 2; sc++) pic[sc].assign(be.pixels(sc), be.pixels(sc) + (size_t)be.width(sc) * be.height());
+}
+
 static void showFrame(Display& disp, SoftBackend& be, int sig)
 {
 	if (disp.flipPending()) waitFlips(disp, sig);
@@ -2268,7 +2341,7 @@ static Splash gSplash;
 static void playSplash(Display& disp, SoftBackend& be, const Options& o, const std::string& variant, bool on,
 	std::atomic<bool>& ready, Sound& sound, int sig)
 {
-	if (!on || !gSplash.load(o.splash, o.banana + "/banana-48.png", variant, be.width(), be.height()))
+	if (!on || !gSplash.load(o.splash, o.banana + "/banana-48.png", variant, be.contentWidth(), be.height()))
 	{
 		while (!ready) usleep(2000);
 		return;
@@ -2280,7 +2353,8 @@ static void playSplash(Display& disp, SoftBackend& be, const Options& o, const s
 		double t = nowMs() - t0;
 		bool r = ready;
 		if (gSplash.finished(t, r)) break;
-		gSplash.draw(be.canvas(0), be.canvas(1), t, r);
+		gSplash.draw(gContent.top(be), gContent.bot(be), t, r);
+		gContent.show(be);
 		showFrame(disp, be, sig);
 		int wait = gSplash.nextFrame(nowMs() - t0, ready);
 		if (wait > 16) usleep(std::min(wait, 50) * 1000);	// waiting on the library: look again now and then
@@ -2293,23 +2367,25 @@ struct Iris
 {
 	Display& disp;
 	SoftBackend& be;
-	int W, H, block;
-	size_t n;
+	int W[2], H, block;
+	size_t n[2];
 	float full;
 	// the boot's (the user: the boot animation keeps its length, only the boot itself gets faster); after a game the
 	// opening is GAME_OPEN, 3x as fast
 	static constexpr double CLOSE = 360, HOLD = 70, OPEN = 450, GAME_OPEN = 150;
-	Iris(Display& d, SoftBackend& b) : disp(d), be(b), W(b.width()), H(b.height())
+	Iris(Display& d, SoftBackend& b) : disp(d), be(b), W{ b.width(0), b.width(1) }, H(b.height())
 	{
-		n = (size_t)W * H;
+		const int wide = std::max(W[0], W[1]);
+		for (int sc = 0; sc < 2; sc++) n[sc] = (size_t)W[sc] * H;
 		block = std::max(1, (int)std::lround(2 * H / 480.0f));
-		full = std::sqrt((float)(W * W + H * H)) / 2 + block;	// the corners
+		full = std::sqrt((float)(wide * wide + H * H)) / 2 + block;	// the corners
 	}
 	void frame(const std::vector<uint32_t>* src, float r)
 	{
 		for (int sc = 0; sc < 2; sc++)
 		{
 			uint32_t* d = be.canvas(sc);
+			const int W = this->W[sc];
 			for (int y0 = 0; y0 < H; y0 += block)
 			{
 				// the row band's half-width inside the circle, in whole blocks
@@ -2347,7 +2423,7 @@ struct Iris
 	// the canvas
 	void open(const std::vector<uint32_t>* pic, double holdUntil, double dur)
 	{
-		for (int sc = 0; sc < 2; sc++) std::fill(be.canvas(sc), be.canvas(sc) + n, 0xff000000u);
+		for (int sc = 0; sc < 2; sc++) std::fill(be.canvas(sc), be.canvas(sc) + n[sc], 0xff000000u);
 		be.invalidate();
 		while (nowMs() < holdUntil) showFrame(disp, be, -1);
 		const double t2 = nowMs();
@@ -2367,12 +2443,12 @@ struct Iris
 	void openOn(Menu& ui, double hold, double dur = OPEN)
 	{
 		const double t1 = nowMs();
-		std::vector<uint32_t> menu[2] = { std::vector<uint32_t>(n), std::vector<uint32_t>(n) };
+		std::vector<uint32_t> menu[2] = { std::vector<uint32_t>(n[0]), std::vector<uint32_t>(n[1]) };
 		ui.update(t1 + 300);
 		ui.finishWork();
 		be.invalidate();
 		ui.render();
-		for (int sc = 0; sc < 2; sc++) std::copy(be.canvas(sc), be.canvas(sc) + n, menu[sc].begin());
+		for (int sc = 0; sc < 2; sc++) std::copy(be.canvas(sc), be.canvas(sc) + n[sc], menu[sc].begin());
 		open(menu, t1 + hold, dur);
 	}
 };
@@ -2383,7 +2459,8 @@ static void irisToMenu(Display& disp, SoftBackend& be, Menu& ui)
 {
 	if (!gSplash.played()) return;
 	Iris iris(disp, be);
-	std::vector<uint32_t> was[2] = { std::vector<uint32_t>(be.pixels(0), be.pixels(0) + iris.n), std::vector<uint32_t>(be.pixels(1), be.pixels(1) + iris.n) };
+	std::vector<uint32_t> was[2];
+	grab(be, was);
 	// the menu's first frame drawn now, before the circle closes (its first draw takes ~130 ms: the glyphs and boxes
 	// made; with the splash's last frame still and on screen that wait doesn't show), the splash's put back
 	ui.update(nowMs());
@@ -2411,7 +2488,6 @@ static void fadeSteps(Display& disp, SoftBackend& be, const std::vector<uint32_t
 {
 	const int steps = std::abs(to - from), dir = to > from ? 1 : -1;
 	if (!steps) return;
-	const size_t n = (size_t)be.width() * be.height();
 	const double t0 = nowMs();
 	int shown = from;
 	for (;;)
@@ -2426,6 +2502,7 @@ static void fadeSteps(Display& disp, SoftBackend& be, const std::vector<uint32_t
 			{
 				uint32_t* d = be.canvas(sc);
 				const uint32_t* sp = pic[sc].data();
+				const size_t n = pic[sc].size();
 				if (k >= 255) std::copy(sp, sp + n, d);
 				else if (k == 0) std::fill(d, d + n, 0xff000000u);
 				else for (size_t i = 0; i < n; i++) d[i] = mulPx(sp[i], k);
@@ -2437,22 +2514,18 @@ static void fadeSteps(Display& disp, SoftBackend& be, const std::vector<uint32_t
 	}
 }
 
-static void grab(SoftBackend& be, std::vector<uint32_t>* pic)
-{
-	const size_t n = (size_t)be.width() * be.height();
-	for (int sc = 0; sc < 2; sc++) pic[sc].assign(be.pixels(sc), be.pixels(sc) + n);
-}
-
 // The first boot's arrival (arrival.h), from the boot animation's last frame to black. A or START skips to the setup;
 // a signal (a shutdown, a wake from sleep) ends it too. Its frame times go to the log.
 static void playArrival(Display& disp, SoftBackend& be, const Options& o, Input& input, Sound& sound, Settings& sv, int sig,
 	const std::function<void()>& frameTick)
 {
 	Arrival a;
-	if (!a.load(o.splash, be.width(), be.height())) { logf("arrival: no pictures in %s", o.splash.c_str()); return; }
-	a.setStart(be.pixels(0), be.pixels(1));
+	if (!a.load(o.splash, be.contentWidth(), be.height())) { logf("arrival: no pictures in %s", o.splash.c_str()); return; }
+	gContent.take(be);
+	a.setStart(gContent.top(be), gContent.bot(be));
 	sv.renderCard("Welcome to", "", 174, 26);
-	a.setCaption(be.pixels(0));
+	be.getContent(0, gContent.top(be));
+	a.setCaption(gContent.top(be));
 	a.onCue = [&sound](const std::string& c) { sound.playBase(c == "burst" ? "ready" : "fav"); };
 	const double t0 = nowMs();
 	const int flips0 = disp.failedFlips, sets0 = disp.failedSets, unsent0 = gUnsent;
@@ -2491,7 +2564,8 @@ static void playArrival(Display& disp, SoftBackend& be, const Options& o, Input&
 		if (a.still(t)) { usleep(4000); last = -1; continue; }
 		frameTick();	// (the CPU's clock up while it moves, as for the menu's animations)
 		double d0 = nowMs();
-		a.draw(be.canvas(0), be.canvas(1), t);
+		a.draw(gContent.top(be), gContent.bot(be), t);
+		gContent.show(be);
 		double dd = nowMs() - d0;
 		showFrame(disp, be, -1);
 		double now = nowMs();
@@ -2562,19 +2636,23 @@ static void welcomeToMenu(Display& disp, SoftBackend& be, Menu& ui, Settings& sv
 static void playOutro(Display& disp, SoftBackend& be, const Options& o, const std::string& variant, Sound& sound)
 {
 	Splash sp;
-	if (!sp.load(o.splash, o.banana + "/banana-48.png", variant, be.width(), be.height())) return;
+	if (!sp.load(o.splash, o.banana + "/banana-48.png", variant, be.contentWidth(), be.height())) return;
 	sp.onCue = [&sound](const std::string& n) { if (n == "eject") sound.playBase("back"); };	// (the outro: the menu's own)
 	Iris iris(disp, be);
-	std::vector<uint32_t> was[2] = { std::vector<uint32_t>(be.pixels(0), be.pixels(0) + iris.n), std::vector<uint32_t>(be.pixels(1), be.pixels(1) + iris.n) };
-	std::vector<uint32_t> first[2] = { std::vector<uint32_t>(iris.n), std::vector<uint32_t>(iris.n) };
-	sp.drawOutro(first[0].data(), first[1].data(), 0);
+	std::vector<uint32_t> was[2], first[2];
+	grab(be, was);
+	// the outro's first frame on the screens' canvases (centred), taken as the picture the iris opens on
+	sp.drawOutro(gContent.top(be), gContent.bot(be), 0);
+	gContent.show(be);
+	grab(be, first);
 	iris.close(was, 280);
 	iris.open(first, nowMs() + Iris::HOLD, 300);
 	const double t0 = nowMs();
 	for (;;)
 	{
 		double t = nowMs() - t0;
-		sp.drawOutro(be.canvas(0), be.canvas(1), t);
+		sp.drawOutro(gContent.top(be), gContent.bot(be), t);
+		gContent.show(be);
 		be.invalidate();
 		showFrame(disp, be, -1);
 		if (t >= Splash::OUTRO_END) break;
@@ -2586,7 +2664,7 @@ static void playOutro(Display& disp, SoftBackend& be, const Options& o, const st
 static void irisFromGame(Display& disp, SoftBackend& be, Menu& ui)
 {
 	Iris iris(disp, be);
-	for (int sc = 0; sc < 2; sc++) std::fill(be.canvas(sc), be.canvas(sc) + iris.n, 0xff000000u);
+	for (int sc = 0; sc < 2; sc++) std::fill(be.canvas(sc), be.canvas(sc) + iris.n[sc], 0xff000000u);
 	be.invalidate();
 	showFrame(disp, be, -1);
 	iris.openOn(ui, 40, Iris::GAME_OPEN);
@@ -2792,6 +2870,7 @@ int main(int argc, char** argv)
 		else if (a == "--theme") o.theme = next();
 		else if (a == "--brand") o.brand = next();
 		else if (a == "--size") { std::string s = next(); if (sscanf(s.c_str(), "%dx%d", &o.w, &o.h) != 2) { logf("bad size"); return 2; } }
+		else if (a == "--top-width") o.topW = atoi(next().c_str());
 		else { logf("unknown option %s", a.c_str()); return 2; }
 	}
 
@@ -2879,8 +2958,8 @@ int main(int argc, char** argv)
 		if (tries >= 100) { logf("%s", err.c_str()); return 1; }
 		usleep(50000);
 	}
-	SoftBackend be(disp.width(), disp.height());
-	logf("panels %dx%d%s", disp.width(), disp.height(), disp.masterAtOpen ? "" : " (the display's master still held by another program: taken at the first frame)");
+	SoftBackend be(disp.width(0), disp.width(1), disp.height());
+	logf("panels %dx%d and %dx%d%s", disp.width(0), disp.height(), disp.width(1), disp.height(), disp.masterAtOpen ? "" : " (the display's master still held by another program: taken at the first frame)");
 	bootMark("banana-ui: panels open");
 	// the screen colours (Settings > Look & sound > Screen colours): each screen's own (the one colour table on one)
 	auto applyColors = [&](const char* when)
@@ -2897,7 +2976,9 @@ int main(int argc, char** argv)
 	if (!speakereq::applySaved(o.data, speakereq::shareDir(o.assets)))
 		logf("speaker EQ: %s can't be written", speakereq::livePath().c_str());
 
-	Sound sound(o.assets + "/sounds");
+	// the home menu (theme "grid") has sounds of its own, and music
+	auto homeSounds = [&] { return settings["theme"] == "grid" ? o.assets + "/sounds/home" : std::string(); };
+	Sound sound(o.assets + "/sounds", homeSounds());
 	FrameStats fstat;
 	ClockBoost boost;
 	sound.enabled = settings["sounds"] != "off"; sound.gain = settings["sounds"] == "quiet" ? 0.4f : 1.0f;
@@ -2909,6 +2990,7 @@ int main(int argc, char** argv)
 	auto makeMenu = [&](const std::string& theme, float sc) -> Menu*
 	{
 		if (theme == "carts") return new CartMenu(&lib, &be, o.banana + "/fonts", sc);
+		if (theme == "grid") { applyTheme(theme, settings["accent"]); return new HomeGrid(&lib, &be, o.assets + "/fonts", o.data + "/home-grid.conf", sc); }
 		std::string layout = themePath(theme);
 		if (isLayoutTheme(layout)) { applyTheme(theme, settings["accent"]); return new LayoutMenu(&lib, &be, layout, sc, o.assets + "/fonts", o.banana + "/fonts"); }
 		return new RndsMenu(&lib, &be, o.assets, sc, applyTheme(theme, settings["accent"]) == "light" ? "light" : "dark");
@@ -2969,9 +3051,18 @@ int main(int argc, char** argv)
 	const bool setupNow = firstSetup || !setupAt.empty();
 
 	Input input;
-	input.open(o.touch, disp.width(), disp.height());
+	std::ifstream boardFile("/etc/banana/board");
+	std::string board; boardFile >> board;
+	auto openTouch = [&]
+	{
+		const PanelTouchTransform transforms[2] = { disp.touchTransform(0), disp.touchTransform(1) };
+		input.open(o.touch, disp.contentWidth(), disp.height(), transforms, board == "rgdds");
+	};
+	openTouch();
 	float scale = disp.height() / 480.0f;
 	Settings settingsView(&be, o.assets, o.data, scale, variant);
+	settingsView.status = &lib;
+	settingsView.homeTheme = board == "rgdds";
 	settingsView.thumbArgs = "--assets " + shellQuote(o.assets) + " --splash " + shellQuote(o.splash) + " --banana " + shellQuote(o.banana) +
 		" --systems " + shellQuote(o.systems) + " --roms " + shellQuote(o.roms);	// (the theme gallery's pictures)
 	settingsView.setSystems(shelfSystems(lib), gameSystems(lib));
@@ -3105,7 +3196,7 @@ int main(int argc, char** argv)
 		double t = nowMs();
 		// the flight recorder recording (bananad's /run/banana/recording): a small red dot in the top corner
 		if (access("/run/banana/recording", F_OK) == 0)
-			be.fill(std::round(disp.width() - 16 * scale), std::round(6 * scale), std::round(6 * scale), std::round(6 * scale), rnds::Color::hex(0xff3b30));
+			be.fill(std::round(be.width(0) - be.originX(0) - 16 * scale), std::round(6 * scale), std::round(6 * scale), std::round(6 * scale), rnds::Color::hex(0xff3b30));
 		if (!settingsView.isOpen()) drawTimeLeft(lib, *ui, settingsView);	// (under the notices)
 		if (drawNotice(t)) {}
 		std::string gl1, gl2;
@@ -3169,7 +3260,7 @@ int main(int argc, char** argv)
 			ui->setLog([](const std::string& m) { logf("%s", m.c_str()); });
 			worker.attach(uiPtr);
 			ui->setHome(sys);
-			sound.reload(o.assets + "/sounds");	// the new theme's sounds (a theme's own are only for that theme)
+			sound.reload(o.assets + "/sounds", homeSounds());	// the new theme's sounds (a theme's own are only for that theme)
 			sound.play("select");
 			break;
 		}
@@ -3186,6 +3277,7 @@ int main(int argc, char** argv)
 			sound.play("select");
 			break;
 		}
+		case Settings::NAMED: ui->named(settingsView.folderName); sound.play("select"); break;
 		case Settings::ACTED: sound.play("select"); break;	// (Files: a copy, a rename... no setting changed)
 		case Settings::SEARCH:
 		{
@@ -3216,11 +3308,21 @@ int main(int argc, char** argv)
 
 	ResumeLater resumeLater;	// (Power off after sleeping's game on the second card: resumeAfterPoweroff)
 	std::function<void(const InputEvent&)> handleAgain;	// (handle, for a tapped button the menu hands back)
+	// the home menu's own sound for what just happened, and the tap under the fingers with a tile picked up or put down
+	Buzz buzz;
+	auto homeCue = [&]
+	{
+		const std::string own = ui->takeSound();
+		if (own.empty()) return false;
+		sound.play(own);
+		if ((own == "pickup" || own == "drop") && settings["menu_vibration"] != "off") buzz.play(own == "pickup" ? Buzz::PICKUP : Buzz::DROP);
+		return true;
+	};
 	auto handle = [&](const InputEvent& ev)
 	{
 		// (the bottom screen's idle dim is a game-panel thing only, so its touch handling is in gamePanel's own sink)
 		// the back button: B in the menu and on every page (Settings, Files, Bshare...), in every theme
-		if (ev.key == Key::OTHER && ev.code == BTN_Z && (ev.type == InputEvent::PRESS || ev.type == InputEvent::RELEASE) && handleAgain)
+		if (ev.key == Key::OTHER && (ev.code == BTN_Z || ev.code == KEY_BACK) && (ev.type == InputEvent::PRESS || ev.type == InputEvent::RELEASE) && handleAgain)
 		{
 			InputEvent b = ev;
 			b.key = Key::B;
@@ -3268,22 +3370,25 @@ int main(int argc, char** argv)
 			// X on a game in the library: its own page (Settings' game page): a DS game's emulator and shader, and any
 			// game's name and sort title. (Not with Parental controls on: it deletes and renames)
 			std::lock_guard<std::mutex> l(worker.uiLock);
-			if (lib.parentalOn()) { rep.key = Key::NONE; return; }
-			if (lib.currentShelf() < lib.systemCount() && lib.shelf(lib.currentShelf()).apps) { rep.key = Key::NONE; return; }	// (an app: no game page)
-			int g = ui->gameIndex();
-			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount())
+			if (!ui->takesPress())
 			{
-				const std::string& path = lib.gameAt(g).path;
-				std::string key = lib.gameKey(g);
-				auto t = lib.gameTitles(key);
-				ui->touchCancel();
-				settingsView.setVariant(settings["theme"]);
-				settingsView.openGame(lib.gameAt(g).title, path.substr(path.rfind('/') + 1), lib.systemOf(g).id == "nds", key, t.name, t.sort, path, lib.gameAt(g).scraped,
-					lib.systemOf(g).id, lib.systemOf(g).folder);
-				rep.key = Key::NONE;
-				sound.play("select");
-				dirty = true;
-				return;
+				if (lib.parentalOn()) { rep.key = Key::NONE; return; }
+				if (lib.currentShelf() < lib.systemCount() && lib.shelf(lib.currentShelf()).apps) { rep.key = Key::NONE; return; }	// (an app: no game page)
+				int g = ui->gameIndex();
+				if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount())
+				{
+					const std::string& path = lib.gameAt(g).path;
+					std::string key = lib.gameKey(g);
+					auto t = lib.gameTitles(key);
+					ui->touchCancel();
+					settingsView.setVariant(settings["theme"]);
+					settingsView.openGame(lib.gameAt(g).title, path.substr(path.rfind('/') + 1), lib.systemOf(g).id == "nds", key, t.name, t.sort, path, lib.gameAt(g).scraped,
+						lib.systemOf(g).id, lib.systemOf(g).folder);
+					rep.key = Key::NONE;
+					sound.play("select");
+					dirty = true;
+					return;
+				}
 			}
 		}
 		if (ev.type == InputEvent::PRESS && ev.key == Key::SELECT)
@@ -3319,23 +3424,64 @@ int main(int argc, char** argv)
 			{
 				std::lock_guard<std::mutex> l(worker.uiLock);
 				auto before = ui->view();
-				int sysBefore = ui->systemIndex(), gameBefore = ui->gameIndex();
+				int sysBefore = ui->systemIndex(), gameBefore = ui->gameIndex(), choiceBefore = ui->choice();
 				if (ev.type == InputEvent::TOUCH_MOVE) dirty |= ui->touchMove(ev.screen, ev.x, ev.y);
 				else dirty |= ui->touch(ev.screen, ev.x, ev.y, ev.type == InputEvent::TOUCH_DOWN);
 				if (ev.type == InputEvent::TOUCH_UP) k = ui->takeTapKey();
 				const char* s = touchSound(before, sysBefore, gameBefore, ui->view(), ui->systemIndex(), ui->gameIndex());
+				if (!s && ui->choice() != choiceBefore) s = "scroll";
 				if (openGroup(lib, *ui)) dirty = true;
 				// (a tap on one of the menu's own pages' tiles, Files: its page opens with no cartridge going in, as A's select)
 				int at = ui->systemIndex();
 				if (s && before == rnds::UI::HOME && ui->view() == rnds::UI::LAUNCH && at >= 0 && at < lib.systemCount() && !internalPage(lib.shelf(at).def).empty()) s = "select";
-				if (s) sound.play(s);
+				if (!k.empty() && tappedKey(k) == Key::NONE)
+				{
+					settingsView.setVariant(settings["theme"]);
+					if (askedPage(k, lib, *ui, settingsView)) { s = "select"; rep.key = Key::NONE; dirty = true; }
+				}
+				if (!homeCue() && s) sound.play(s);
 			}
-			// a layout theme's X, START or SELECT button tapped: as if pressed
-			Key key = k == "x" ? Key::X : k == "start" ? Key::START : k == "select" ? Key::SELECT : Key::NONE;
+			// a button the menu draws tapped (A, X, START or SELECT): as if pressed
+			Key key = tappedKey(k);
 			if (key != Key::NONE && handleAgain) { InputEvent p; p.type = InputEvent::PRESS; p.key = key; p.t = ev.t; handleAgain(p); }
 			return;
 		}
 		if (ev.type == InputEvent::RELEASE) { if (rep.key == ev.key) rep.key = Key::NONE; return; }
+		rnds::UI::Button own;
+		if (ev.type == InputEvent::PRESS && uiButton(ev.key, own))
+		{
+			// (a tile being moved, a shortcut chosen: none of the host's own meanings for the button)
+			std::string k;
+			{
+				std::lock_guard<std::mutex> l(worker.uiLock);
+				if (ui->takesPress())
+				{
+					ui->update(nowMs());
+					if (ui->press(own))
+					{
+						dirty = true;
+						k = ui->takeTapKey();
+						if (k.empty()) sound.play(ev.key == Key::A || ev.key == Key::Y ? "select" : ev.key == Key::B ? "back" : "scroll");
+					}
+					const bool moves = ev.key == Key::LEFT || ev.key == Key::RIGHT || ev.key == Key::UP || ev.key == Key::DOWN || ev.key == Key::L || ev.key == Key::R;
+					rep.key = moves ? ev.key : Key::NONE;
+					rep.since = rep.last = nowMs();
+					if (!k.empty() && tappedKey(k) == Key::NONE)
+					{
+						settingsView.setVariant(settings["theme"]);
+						if (askedPage(k, lib, *ui, settingsView)) sound.play("select");
+						rep.key = Key::NONE;
+						return;
+					}
+					if (k.empty()) return;
+				}
+			}
+			if (Key key = tappedKey(k); key != Key::NONE)
+			{
+				if (handleAgain) { InputEvent p; p.type = InputEvent::PRESS; p.key = key; p.t = ev.t; handleAgain(p); }
+				return;
+			}
+		}
 		if (ev.type == InputEvent::PRESS && ev.key == Key::A)
 		{
 			// A on an app in the Apps tile's list: straight in, no game's ready screen (the main loop opens its page, or
@@ -3398,7 +3544,8 @@ int main(int argc, char** argv)
 		if (ui->press(b))
 		{
 			dirty = true;
-			if (const char* s = soundOf(ev.key, before, ui->view())) sound.play(s);
+			if (!homeCue())
+				if (const char* s = soundOf(ev.key, before, ui->view())) sound.play(s);
 		}
 		if (openGroup(lib, *ui)) dirty = true;
 		if (fstat.on) logf("press %d: view %d sys %d game %d", (int)ev.key, (int)ui->view(), ui->systemIndex(), ui->gameIndex());
@@ -3655,6 +3802,31 @@ int main(int argc, char** argv)
 		if (!gbaDecided)
 			run = pickRun(sd, rom);
 		std::string cmd = replaceAll(replaceAll(run, "%ROM%", shellQuote(rom)), "%SYSTEM%", shellQuote(sd.id));
+		// A run line the menu cannot start: said on screen and in the log, and no game is started. The menu runs the line
+		// as it is (sh -c), so a launcher without its executable bit ends at once with status 126 and the menu simply came
+		// back, with nothing to say why (0.8.0 Beta: run-easy, so every PSP and Dreamcast game).
+		{
+			const std::string prog = run.substr(0, run.find(' '));
+			std::string why;
+			if (!prog.empty() && prog[0] == '/')
+			{
+				struct stat st;
+				if (stat(prog.c_str(), &st) != 0) why = prog + " is missing from this image";
+				else if (!S_ISREG(st.st_mode) || access(prog.c_str(), X_OK) != 0) why = prog + " cannot be started (no executable bit)";
+			}
+			if (!why.empty())
+			{
+				logf("launch refused: %s (%s)", why.c_str(), cmd.c_str());
+				recordEvent("game", "refused: %s", why.c_str());
+				{
+					std::lock_guard<std::mutex> l(worker.uiLock);
+					events.show("The game couldn't start", why, 2, 0xffb340, nowMs());
+				}
+				sound.play("notify");
+				dirty = true;
+				return;
+			}
+		}
 		const double letGo = nowMs();
 		logf("starting %s: %s", sd.id.c_str(), cmd.c_str());
 		{
@@ -3741,7 +3913,8 @@ int main(int argc, char** argv)
 		// in; and only when the game panel's screen has a touchscreen (the RG DS Plus's top one has none: its games'
 		// panel is the bottom one)
 		keysOn = false;	// (the last game's: only a computer's game has the Keys tile)
-		if (panel && (sd.id == "c64" || sd.id == "zxspectrum"))
+		// (and on the RG DDS a DOS or ScummVM game's, for its prompts and names)
+		if (panel && (sd.id == "c64" || sd.id == "zxspectrum" || (board == "rgdds" && (sd.id == "dos" || sd.id == "scummvm"))))
 		{
 			if (!input.hasTouch(1 - gameScreen))
 				logf("on-screen keyboard: the game panel's screen (%d) has no touchscreen", 1 - gameScreen);
@@ -3807,7 +3980,7 @@ int main(int argc, char** argv)
 			}
 			nds::setAssets(o.assets);
 			const bool known = g.id != nds::GameId::NONE || (ndsMode == "on" && nds::maybeRomHack(ndsHdr, sizeof ndsHdr));	// (the reader decides)
-			if ((ndsMode == "test" || known) && ndsOverlay.create(disp.width(), disp.height()))
+			if ((ndsMode == "test" || known) && ndsOverlay.create(disp.width(1), disp.height()))
 			{
 				if (ndsMode == "test") ndsPage = nds::makeTestPage(ndsOverlay);
 				else
@@ -3860,7 +4033,7 @@ int main(int argc, char** argv)
 			if (!ndsPage) { if (ndsMode == "test" || known) logf("nds companion: no overlay file: %s", strerror(errno)); ndsOverlay.close(); }
 			else
 			{
-				logf("nds companion: %s (%dx%d)", ndsMode == "test" ? "the overlay's test page" : g.title.c_str(), disp.width(), disp.height());
+				logf("nds companion: %s (%dx%d)", ndsMode == "test" ? "the overlay's test page" : g.title.c_str(), disp.width(1), disp.height());
 				if (!compLink.create()) logf("companion: no shared memory: %s", strerror(errno));
 			}
 		}
@@ -3889,12 +4062,30 @@ int main(int argc, char** argv)
 		double start = nowMs();
 		// (#338: the time away from it, the lid shut or asleep, comes off the game's time at its end: bananad's count)
 		const double away0 = awayNow();
+		// What the launcher says (its stdout and its stderr) goes to a file of this game's own, and from there into the
+		// menu's log when the game ends, as it always did: a game that ended at once can then say why on screen.
+		const std::string gameLog = o.data + "/logs/game.log";
+		int gameLogFd = ::open(gameLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		if (gameLogFd < 0)
+		{
+			mkdir((o.data + "/logs").c_str(), 0755);
+			gameLogFd = ::open(gameLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		}
+		if (gameLogFd < 0) logf("game log: %s: the launcher's words stay in the menu's log only", strerror(errno));
 		pid_t pid = fork();
 		// The parent lets go of its copy of the lease right away, whether the fork worked or not: the child has its own
 		// through the fd table it inherited, and a fork that failed (pid < 0) would otherwise leak the lease fd, which
 		// nothing else closes on that path.
 		if (pid != 0 && leaseFd >= 0) { ::close(leaseFd); leaseFd = -1; }
-		if (pid < 0) logf("fork failed: %s", strerror(errno));
+		if (pid != 0 && gameLogFd >= 0) { ::close(gameLogFd); gameLogFd = -1; }	// (the child has its own)
+		if (pid < 0)
+		{
+			logf("fork failed: %s", strerror(errno));
+			{
+				std::lock_guard<std::mutex> l(worker.uiLock);
+				events.show("The game couldn't start", std::string("The menu could not start it: ") + strerror(errno), 2, 0xffb340, nowMs());
+			}
+		}
 		if (pid > 0) logf("game start: the menu let go in %.0f ms (the sound device %.0f ms)", start - letGo, soundMs);
 		if (pid == 0)
 		{
@@ -3909,6 +4100,9 @@ int main(int argc, char** argv)
 			if (panel)
 			{
 				setenv("BANANA_DRM_LEASE_FD", std::to_string(leaseFd).c_str(), 1);
+				// which card the lease is of: banana-leaseshim.so hands the lease out for this path only (the RG DS's
+				// card0, the RG DDS's card1; a program that opens another card gets it as it is)
+				setenv("BANANA_DRM_LEASE_DEV", disp.devicePath().c_str(), 1);
 				setenv("BANANA_RA_CMD", FIFO, 1);
 				if (compLink.open()) setenv(BCOMP_ENV, BCOMP_DEFAULT_PATH, 1);
 				if (outFd >= 0) setenv("BANANA_RA_OUT", OUT, 1);
@@ -3917,6 +4111,13 @@ int main(int argc, char** argv)
 			{
 				setenv(BOVL_ENV, ndsOverlay.file().c_str(), 1);
 				if (compLink.open()) setenv(BCOMP_ENV, BCOMP_DEFAULT_PATH, 1);
+			}
+			// the launcher's own words to this game's log (the menu's log gets them when the game ends)
+			if (gameLogFd >= 0)
+			{
+				dup2(gameLogFd, 1);
+				dup2(gameLogFd, 2);
+				if (gameLogFd > 2) ::close(gameLogFd);
 			}
 			execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
 			_exit(127);
@@ -4026,6 +4227,62 @@ int main(int argc, char** argv)
 		const double away1 = awayNow();
 		long secs = playSeconds(start, nowMs(), away0, away1);
 		logf("game ended after %ld s (status %d), not counting %.0f s away (the lid shut, asleep)", secs, status, away1 > away0 ? away1 - away0 : 0.0);
+		// what the launcher said: into the menu's log, as it always was, and the file stays until the next game replaces it
+		std::string said;
+		if (gameLogFd >= 0) { ::close(gameLogFd); gameLogFd = -1; }
+		{
+			std::ifstream f(gameLog);
+			std::string ln;
+			while (std::getline(f, ln) && said.size() < 16384) said += ln + "\n";
+		}
+		if (!said.empty())
+		{
+			fprintf(stderr, "banana-ui: what %s's launcher said:\n%s", sd.id.c_str(), said.c_str());
+			fflush(stderr);
+		}
+		// A game that ended at once without playing: say so on screen, with the launcher's own words. The menu came back
+		// with nothing at all before (a launcher that could not start, a missing one, an emulator that refused).
+		if (pid > 0 && secs < 3 && (WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0)))
+		{
+			std::string why = "It ended at once (status " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) + ").";
+			std::string firstLine, diagLine, errLine;
+			auto isLauncherInfo = [](const std::string& s) {
+				static const char* const prefixes[] = {
+					"run-retroarch: core ", "run-retroarch: buttons: ", "run-retroarch: screen border ",
+					"run-retroarch: picture size ", "run-retroarch: resuming ", "run-retroarch: state slot ",
+					"run-retroarch: the ", "ra-coreopts: "
+				};
+				for (const char* p : prefixes)
+					if (s.rfind(p, 0) == 0) return true;
+				return false;
+			};
+			for (size_t at = 0; at < said.size(); )
+			{
+				const size_t nl = said.find('\n', at);
+				std::string ln = said.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+				at = nl == std::string::npos ? said.size() : nl + 1;
+				const size_t b = ln.find_first_not_of(" \t\r");
+				if (b == std::string::npos) continue;
+				std::string t = ln.substr(b, ln.find_last_not_of(" \t\r") - b + 1);
+				if (firstLine.empty()) firstLine = t;
+				if (t.rfind("run-retroarch: error: ", 0) == 0 && t.size() > 22)
+				{
+					errLine = t.substr(22);
+					break;
+				}
+				if (diagLine.empty() && !isLauncherInfo(t)) diagLine = t;
+			}
+			if (!errLine.empty()) why = errLine;
+			else if (!diagLine.empty()) why = diagLine;
+			else if (!firstLine.empty()) why = firstLine;
+			if (why.size() > 120) why = why.substr(0, 117) + "...";
+			logf("the game didn't start: %s", why.c_str());
+			recordEvent("game", "didn't start: %s", why.c_str());
+			{
+				std::lock_guard<std::mutex> l(worker.uiLock);
+				events.show("The game didn't start", why, 2, 0xffb340, nowMs());
+			}
+		}
 		recordEvent("game", "ended after %ld s (status %d)", secs, status);
 		int openTries = 0;
 		for (; !disp.open(o.top, err) && openTries < 100; openTries++) usleep(50000);
@@ -4043,7 +4300,7 @@ int main(int argc, char** argv)
 		if (settingsView.colorsOpen()) disp.setColors(ScreenColors());
 		else applyColors("after the game");
 		be.invalidate();
-		input.open(o.touch, disp.width(), disp.height());
+		openTouch();
 		bottomIdle.setOwned(false, nowMs());	// the game session is over: the menu keeps the bottom screen awake
 		std::lock_guard<std::mutex> l(worker.uiLock);
 		{
@@ -4098,7 +4355,7 @@ int main(int argc, char** argv)
 	}
 	bool charging = lib.power().charging;
 	int launchWatch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-	if (launchWatch >= 0 && inotify_add_watch(launchWatch, "/run/banana", IN_CLOSE_WRITE | IN_MOVED_TO) < 0)
+	if (launchWatch >= 0 && inotify_add_watch(launchWatch, "/run/banana", IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE) < 0)
 	{
 		logf("launch file: can't watch /run/banana: %s", strerror(errno));
 		close(launchWatch);
@@ -4111,6 +4368,25 @@ int main(int argc, char** argv)
 	std::string launchLater;	// a launch file's game not in the library yet (the rescan after a copy), tried again until launchLaterUntil
 	double launchLaterUntil = 0;
 	bool wasTyping = false;
+	// the home menu's music: not while a game starts, nor with the screens dimmed or dark (bananad's /run/banana/dim and
+	// away, looked at when something there changes)
+	bool dimOrDark = false, lookAgain = true;
+	auto menuMusic = [&]
+	{
+		if (lookAgain)
+		{
+			lookAgain = false;
+			std::ifstream f("/run/banana/away");
+			double total = 0, since = 0;
+			f >> total >> since;
+			dimOrDark = since > 0 || access("/run/banana/dim", F_OK) == 0;
+		}
+		const std::string& tune = settings["menu_music"];
+		if (settings["theme"] != "grid" || tune.empty() || tune == "off") { sound.music("", 0, false); return; }
+		const std::string& v = settings["menu_music_volume"];
+		sound.music(o.assets + "/music/" + tune + ".ogg", v == "lowest" ? 0.16f : v == "quiet" ? 0.3f : v == "loud" ? 0.8f : 0.5f,
+			!dimOrDark && !gate.active() && gateGame < 0 && ui->view() != rnds::UI::LAUNCH);
+	};
 	while (!quit)
 	{
 		recordView(*ui, lib);	// (the recorder: the menu's screen when it changed)
@@ -4144,12 +4420,14 @@ int main(int argc, char** argv)
 		{
 			std::lock_guard<std::mutex> l(worker.uiLock);
 			ui->update(now);
+			homeCue();	// (a finger held on a tile)
+			menuMusic();
 		}
 		{
 			std::lock_guard<std::mutex> l(worker.uiLock);
 			if (rearrange(lib, *ui)) dirty = true;
 		}
-		if (input.rescanDue()) input.open(o.touch, disp.width(), disp.height());	// a pad came or went
+		if (input.rescanDue()) openTouch();	// a pad came or went
 		{
 			// the display controller's interrupt storm, looked at every 10 s without waiting: over 20000 a second on
 			// average since the last look, the full check (it measures again and switches the panels off and on)
@@ -4218,9 +4496,9 @@ int main(int argc, char** argv)
 			if (!page.empty())
 			{
 				// an internal page's entry launched (a touch, the Carts and layout themes): its page, the shelf behind it
-				// on the tile
+				// on the tile (the home grid keeps the Apps folder open, as after an app that ran)
 				std::lock_guard<std::mutex> l(worker.uiLock);
-				ui->setHome(lib.currentShelf());
+				if (settings["theme"] != "grid" || !lib.shelf(lib.currentShelf()).apps) ui->setHome(lib.currentShelf());
 				settingsView.setVariant(settings["theme"]);
 				if (openPage(settingsView, page)) { rep.key = Key::NONE; dirty = true; }
 				else logf("launch: no page %s", page.c_str());
@@ -4490,6 +4768,7 @@ int main(int argc, char** argv)
 				// (the loop's next pass looks for the launch file); banana-fetch's runner's word that a job finished: said over
 				// the top panel, whatever the menu shows (its progress is in a folder of its own, not watched)
 				alignas(inotify_event) char buf[1024];
+				lookAgain = true;	// (the music: dimmed, asleep)
 				for (ssize_t n; (n = read(launchWatch, buf, sizeof buf)) > 0;)
 					for (char* q = buf; q < buf + n;)
 					{
@@ -4546,6 +4825,7 @@ int main(int argc, char** argv)
 	if (shuttingDown && disp.isOpen() && settings["splash"] != "off" && nowMs() - gameEnded > 2000)
 	{
 		logf("shutdown animation");
+		sound.music("", 0, false);
 		playOutro(disp, be, o, variant, sound);
 	}
 	return 0;
