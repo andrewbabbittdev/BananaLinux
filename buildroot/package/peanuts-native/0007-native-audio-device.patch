@@ -1,0 +1,108 @@
+--- a/linux/shim/shim_aaudio.c
++++ b/linux/shim/shim_aaudio.c
+@@ -3,9 +3,28 @@
+ #include <SDL3/SDL.h>
+ #include <stdatomic.h>
+ #include <stdlib.h>
++#include <pthread.h>
+ enum { BURST = 256, CAPACITY = 4096 };
+ struct AAudioStreamBuilderStruct { int rate, ch; AAudioStream_dataCallback data; AAudioStream_errorCallback err; void *data_ctx, *err_ctx; };
+-struct AAudioStreamStruct { SDL_AudioStream *s; int rate, ch, buffer; _Atomic int state; AAudioStream_dataCallback data; void *data_ctx; int16_t *buf; };
++struct AAudioStreamStruct { SDL_AudioStream *s; SDL_AudioDeviceID device, *physical; int physical_count, rate, ch, buffer, burst; _Atomic int state; AAudioStream_dataCallback data; AAudioStream_errorCallback err; void *data_ctx, *err_ctx; int16_t *buf; };
++static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
++static unsigned audio_streams;
++static _Atomic int audio_failed;
++static bool SDLCALL device_event(void *ctx, SDL_Event *event) {
++    if (event->type != SDL_EVENT_AUDIO_DEVICE_REMOVED || event->adevice.recording) return true;
++    AAudioStream *s = ctx;
++    int ours = event->adevice.which == s->device;
++    for (int i = 0; i < s->physical_count; ++i) if (event->adevice.which == s->physical[i]) ours = 1;
++    if (ours) {
++        // SDL keeps calling back on a failed default device, feeding silence into a zombie instead of ALSA.
++        atomic_store(&audio_failed, 1);
++        if (atomic_exchange(&s->state, AAUDIO_STREAM_STATE_DISCONNECTED) != AAUDIO_STREAM_STATE_DISCONNECTED) {
++            SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: audio device disconnected; reopening after its streams stop");
++            if (s->err) s->err(s, s->err_ctx, AAUDIO_ERROR_DISCONNECTED);
++        }
++    }
++    return true;
++}
+ const char *AAudio_convertResultToText(aaudio_result_t r) {
+     switch (r) { case AAUDIO_OK: return "AAUDIO_OK"; case AAUDIO_ERROR_DISCONNECTED: return "AAUDIO_ERROR_DISCONNECTED"; case AAUDIO_ERROR_NO_SERVICE: return "AAUDIO_ERROR_NO_SERVICE (SDL has no audio device)";
+     case AAUDIO_ERROR_NO_MEMORY: return "AAUDIO_ERROR_NO_MEMORY"; case AAUDIO_ERROR_INVALID_STATE: return "AAUDIO_ERROR_INVALID_STATE"; case AAUDIO_ERROR_TIMEOUT: return "AAUDIO_ERROR_TIMEOUT"; }
+@@ -28,6 +47,7 @@
+ void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder *b, AAudioStream_errorCallback cb, void *u) { b->err = cb; b->err_ctx = u; }
+ static void SDLCALL feed(void *ctx, SDL_AudioStream *as, int additional, int total) {
+     (void)total; AAudioStream *s = ctx; int frame = 2 * s->ch, frames = additional / frame;
++    if (atomic_load(&s->state) == AAUDIO_STREAM_STATE_DISCONNECTED) return;
+     while (frames > 0) {
+         int n = frames < CAPACITY ? frames : CAPACITY;
+         SDL_memset(s->buf, 0, (size_t)n * frame);
+@@ -38,27 +58,56 @@
+ }
+ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStream **out) {
+     *out = NULL;
+-    static _Atomic int inited;
+-    if (!atomic_exchange(&inited, 1)) { SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512"); SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, "Banana Native"); }
+-    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return AAUDIO_ERROR_NO_SERVICE;
+-    AAudioStream *s = calloc(1, sizeof *s); if (!s) return AAUDIO_ERROR_NO_MEMORY;
+-    s->rate = b->rate ? b->rate : 48000; s->ch = b->ch; s->buffer = 4 * BURST; s->data = b->data; s->data_ctx = b->data_ctx;
++    pthread_mutex_lock(&audio_lock);
++    if (atomic_load(&audio_failed)) {
++        if (audio_streams) { pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_DISCONNECTED; }
++        // Only this bridge owns SDL audio. Drop the zombie once no callback or other stream can use it.
++        SDL_QuitSubSystem(SDL_INIT_AUDIO);
++        atomic_store(&audio_failed, 0);
++    }
++    static int inited;
++    if (!inited) { SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512"); SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, "Banana Native"); inited = 1; }
++    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
++        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: audio initialization failed: %s", SDL_GetError());
++        pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_SERVICE;
++    }
++    AAudioStream *s = calloc(1, sizeof *s); if (!s) { pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_MEMORY; }
++    s->rate = b->rate ? b->rate : 48000; s->ch = b->ch; s->buffer = 4 * BURST; s->data = b->data; s->data_ctx = b->data_ctx; s->err = b->err; s->err_ctx = b->err_ctx;
+     s->buf = malloc((size_t)CAPACITY * 2 * s->ch);
+     SDL_AudioSpec spec = {SDL_AUDIO_S16, s->ch, s->rate};
+     s->s = s->buf ? SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, s) : NULL;   // the device starts paused
+-    if (!s->s) { free(s->buf); free(s); return AAUDIO_ERROR_NO_SERVICE; }
++    if (!s->s) {
++        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: audio stream open failed: %s", SDL_GetError());
++        free(s->buf); free(s); pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_SERVICE;
++    }
++    s->device = SDL_GetAudioStreamDevice(s->s);
++    SDL_AudioSpec actual;
++    if (!SDL_GetAudioDeviceFormat(s->device, &actual, &s->burst) || s->burst <= 0) {
++        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: cannot query audio device: %s", SDL_GetError());
++        SDL_DestroyAudioStream(s->s); free(s->buf); free(s); pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_SERVICE;
++    }
+     atomic_store(&s->state, AAUDIO_STREAM_STATE_OPEN);
+-    *out = s; return AAUDIO_OK;
++    s->physical = SDL_GetAudioPlaybackDevices(&s->physical_count);
++    if (!s->physical || !s->physical_count) {
++        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: no physical playback device: %s", SDL_GetError());
++        SDL_free(s->physical); SDL_DestroyAudioStream(s->s); free(s->buf); free(s); pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_SERVICE;
++    }
++    if (!SDL_AddEventWatch(device_event, s)) {
++        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "Peanuts: cannot watch audio device failures: %s", SDL_GetError());
++        SDL_free(s->physical); SDL_DestroyAudioStream(s->s); free(s->buf); free(s); pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_NO_SERVICE;
++    }
++    ++audio_streams;
++    *out = s; pthread_mutex_unlock(&audio_lock); return AAUDIO_OK;
+ }
+ aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder *b) { free(b); return AAUDIO_OK; }
+-aaudio_result_t AAudioStream_close(AAudioStream *s) { if (!s) return AAUDIO_OK; SDL_DestroyAudioStream(s->s); free(s->buf); free(s); return AAUDIO_OK; }
+-aaudio_result_t AAudioStream_requestStart(AAudioStream *s) { if (!SDL_ResumeAudioStreamDevice(s->s)) return AAUDIO_ERROR_DISCONNECTED; atomic_store(&s->state, AAUDIO_STREAM_STATE_STARTED); return AAUDIO_OK; }
+-aaudio_result_t AAudioStream_requestStop(AAudioStream *s) { if (!SDL_PauseAudioStreamDevice(s->s)) return AAUDIO_ERROR_DISCONNECTED; SDL_ClearAudioStream(s->s); atomic_store(&s->state, AAUDIO_STREAM_STATE_STOPPED); return AAUDIO_OK; }
++aaudio_result_t AAudioStream_close(AAudioStream *s) { if (!s) return AAUDIO_OK; SDL_RemoveEventWatch(device_event, s); pthread_mutex_lock(&audio_lock); SDL_DestroyAudioStream(s->s); --audio_streams; pthread_mutex_unlock(&audio_lock); SDL_free(s->physical); free(s->buf); free(s); return AAUDIO_OK; }
++aaudio_result_t AAudioStream_requestStart(AAudioStream *s) { if (atomic_load(&s->state) == AAUDIO_STREAM_STATE_DISCONNECTED || !SDL_ResumeAudioStreamDevice(s->s)) return AAUDIO_ERROR_DISCONNECTED; int state = atomic_load(&s->state); while (state != AAUDIO_STREAM_STATE_DISCONNECTED) { if (atomic_compare_exchange_weak(&s->state, &state, AAUDIO_STREAM_STATE_STARTED)) return AAUDIO_OK; } return AAUDIO_ERROR_DISCONNECTED; }
++aaudio_result_t AAudioStream_requestStop(AAudioStream *s) { if (!SDL_PauseAudioStreamDevice(s->s)) return AAUDIO_ERROR_DISCONNECTED; SDL_ClearAudioStream(s->s); int state = atomic_load(&s->state); while (state != AAUDIO_STREAM_STATE_DISCONNECTED) { if (atomic_compare_exchange_weak(&s->state, &state, AAUDIO_STREAM_STATE_STOPPED)) return AAUDIO_OK; } return AAUDIO_ERROR_DISCONNECTED; }
+ aaudio_stream_state_t AAudioStream_getState(AAudioStream *s) { return atomic_load(&s->state); }
+ aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *s, aaudio_stream_state_t in, aaudio_stream_state_t *next, int64_t ns) { (void)in; (void)ns; if (next) *next = atomic_load(&s->state); return AAUDIO_OK; }
+ aaudio_result_t AAudioStream_setBufferSizeInFrames(AAudioStream *s, int32_t n) { s->buffer = n < BURST ? BURST : n > CAPACITY ? CAPACITY : n; return s->buffer; }
+ int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *s) { (void)s; return CAPACITY; }
+-int32_t AAudioStream_getFramesPerBurst(AAudioStream *s) { (void)s; return BURST; }
++int32_t AAudioStream_getFramesPerBurst(AAudioStream *s) { return s->burst; }
+ int32_t AAudioStream_getSampleRate(AAudioStream *s) { return s->rate; }
+ int32_t AAudioStream_getDeviceId(AAudioStream *s) { (void)s; return 0; }
+ aaudio_sharing_mode_t AAudioStream_getSharingMode(AAudioStream *s) { (void)s; return AAUDIO_SHARING_MODE_SHARED; }

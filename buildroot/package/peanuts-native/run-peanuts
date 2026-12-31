@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+APP=${PEANUTS_RUNTIME:-/usr/share/peanuts-native}
+DATA=${PEANUTS_DATA:-/data/peanuts}
+LOGS=${DATA%/*}/banana/logs/peanuts-native
+[ "$#" -eq 1 ] && [ -f "$1" ] || { echo "Peanuts Native: expected one NUP file" >&2; exit 2; }
+mkdir -p "$DATA" "$LOGS"
+[ -x "$APP/bin/peanuts-ui" ] || { echo "Peanuts Native: runtime missing from $APP" >&2; exit 1; }
+export LD_LIBRARY_PATH="$APP/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONHOME="$APP/runtime/cpython"
+export PATH="$APP/bin:$PATH"
+# "Second screen: Off" turns the bottom backlight off: it comes back however the frontend ends
+lit() {
+    [ -f /run/banana/panel-off ] || return 0
+    echo 0 >/sys/class/backlight/backlight-bottom/bl_power
+    rm -f /run/banana/panel-off
+}
+trap lit EXIT
+trap 'exit 143' INT TERM HUP
+"$APP/bin/peanuts-ui" --app "$APP" --data "$DATA" --game "$1" >>"$LOGS/ui.log" 2>&1

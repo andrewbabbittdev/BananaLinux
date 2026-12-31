@@ -1,0 +1,55 @@
+Subject: [PATCH] Companions: backport runtime 26's "canvas_wide"
+
+A companion's 4:3 layout fills the RG DDS's bottom screen instead of
+being letterboxed.
+
+--- a/engine/peanuts/rt/mods/mod_manifest.cpp
++++ b/engine/peanuts/rt/mods/mod_manifest.cpp
+@@ -1495,6 +1495,20 @@
+                         "DSMod: canvas_alt needs an object with non-zero 'w' and 'h'; ignored");
+         }
+     }
++    // Runtime 26 "canvas_wide", backported: a 4:3 layout in the same alternate slot (rect_alt).
++    if (manifest.canvas_alt_w == 0 && json.contains("canvas_wide")) {
++        const auto& cw = json.at("canvas_wide");
++        const u32 wide_w = cw.is_object() ? std::min(cw.value("w", 0u), PnrtMaxCanvas) : 0u;
++        const u32 wide_h = cw.is_object() ? std::min(cw.value("h", 0u), PnrtMaxCanvas) : 0u;
++        if (wide_w != 0 && wide_h != 0 && manifest.canvas_w != 0 && manifest.canvas_h != 0 &&
++            u64{wide_w} * manifest.canvas_h > u64{manifest.canvas_w} * wide_h) {
++            manifest.canvas_alt_w = wide_w;
++            manifest.canvas_alt_h = wide_h;
++            manifest.canvas_alt_when = CanvasAltWhen::Wide;
++        } else {
++            LOG_WARNING(Core, "DSMod: canvas_wide needs a canvas wider than the default; ignored");
++        }
++    }
+     manifest.debug_page = Common::DSMod::DevToolsEnabled && json.value("debug_page", false);
+     manifest.font_metrics_src = json.value("font", std::string{});
+     manifest.font_atlas_src = json.value("font_atlas", std::string{});
+--- a/engine/peanuts/rt/mods/mod_redraw.cpp
++++ b/engine/peanuts/rt/mods/mod_redraw.cpp
+@@ -710,8 +710,12 @@
+     if (alt_w == 0 || alt_h == 0 || panel_w == 0 || panel_h == 0) {
+         return {default_w, default_h, false};
+     }
++    // Wide: the pane's aspect is past the geometric mean of the two canvases' aspects.
+     const bool eligible =
+-        when == CanvasAltWhen::Portrait
++        when == CanvasAltWhen::Wide
++            ? static_cast<u64>(panel_w) * panel_w * default_h * alt_h >
++                  static_cast<u64>(panel_h) * panel_h * default_w * alt_w
++        : when == CanvasAltWhen::Portrait
+             ? panel_h > panel_w
+             // Pane aspect (h/w) wider-than-tall comparison, cross-multiplied like FitCompanion's
+             // frame_cross/canvas_cross: true when the pane is narrower (relatively taller) than
+--- a/engine/peanuts/rt/mods/mod_types.h
++++ b/engine/peanuts/rt/mods/mod_types.h
+@@ -49,7 +49,7 @@
+ /// narrower than the DEFAULT canvas's own -- a superset of Portrait that also catches a
+ /// moderately narrow but still landscape pane (a Simulated side-by-side companion column that
+ /// stays wider than tall).
+-enum class CanvasAltWhen : u8 { Portrait, Narrow };
++enum class CanvasAltWhen : u8 { Portrait, Narrow, Wide };
+ 
+ struct Manifest {
+     u32 format{1};

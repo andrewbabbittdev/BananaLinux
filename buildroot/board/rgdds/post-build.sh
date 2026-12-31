@@ -121,3 +121,17 @@ run = /usr/libexec/banana/run-retroarch scummvm %ROM%
 perf = balanced
 aliases = scumm, scummvm games, adventure games
 EOF
+
+PEANUTS=$T/usr/libexec/banana/run-peanuts
+[ -x "$PEANUTS" ] || { echo "Missing the Switch launcher: $PEANUTS (is BR2_PACKAGE_PEANUTS_NATIVE set?)" >&2; exit 1; }
+grep -q '^\[switch\]' "$CONF" || cat >> "$CONF" <<'EOF'
+
+[switch]
+name = Nintendo Switch
+maker = Nintendo
+folder = switch
+ext = nup
+run = /usr/libexec/banana/run-peanuts %ROM%
+perf = balanced
+aliases = switch, nintendo switch
+EOF

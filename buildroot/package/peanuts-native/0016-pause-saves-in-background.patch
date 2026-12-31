@@ -1,0 +1,26 @@
+--- a/engine/gfx/vk_android/vka_exec.c
++++ b/engine/gfx/vk_android/vka_exec.c
+@@ -874,7 +874,7 @@
+ void gpb_finish(void) { vka_wait_done(vka_fence_last(), UINT64_MAX); }
+ void gpb_present_flush(void);
+ void vka_pso_pause(int on);
+-void gpb_drain(void) { vka_pso_pause(1); vka_pso_save(1); gpb_present_flush(); gpb_finish(); if (vka_ok()) vka_queue_idle(); }
++void gpb_drain(void) { vka_pso_pause(1); vka_pso_save(3); gpb_present_flush(); gpb_finish(); if (vka_ok()) vka_queue_idle(); }
+ 
+ // ---------- Buffers ----------
+ static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
+--- a/engine/gfx/vk_android/vka_pso.c
++++ b/engine/gfx/vk_android/vka_pso.c
+@@ -379,6 +379,12 @@
+ void vka_pso_save(int force) {
+     if (!g_pc) return;
+     uint64_t t = now_ns();
++    // force 3 (suspend): on the saver thread, at once. Writing a 44 MB cache to the SD card on the caller's thread held the pause menu back by 1.2 s
++    if (force == 3) {
++        atomic_store(&g_pcl_due, 1); g_save_ns = t;
++        if (g_sv_up) { pthread_mutex_lock(&g_sv_mu); g_sv_want = 1; pthread_cond_signal(&g_sv_cv); pthread_mutex_unlock(&g_sv_mu); return; }
++        force = 1;
++    }
+     if (force != 1) {
+         uint64_t made = __atomic_load_n(&g_made, __ATOMIC_RELAXED);   // below
+         if (made == g_saved_at && !atomic_load(&g_pcl_due) && !atomic_load(&g_sw_dirty)) return;   // g_pcl_due (the shader parts' cache has something to save), g_sw_dirty (Smoother next start)

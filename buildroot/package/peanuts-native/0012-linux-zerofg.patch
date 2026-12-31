@@ -1,0 +1,40 @@
+diff --git a/linux/host/CMakeLists.txt b/linux/host/CMakeLists.txt
+--- a/linux/host/CMakeLists.txt
++++ b/linux/host/CMakeLists.txt
+@@ -70,6 +70,15 @@
+   file(GLOB LSFG_C CONFIGURE_DEPENDS ${GFX}/vk_android/lsfg/*.c)
+   list(APPEND GFX_C ${LSFG_C})
+ endif()
++# ZeroFG needs no Lossless.dll. It rides on the LSFG path's pacer, so only with NX_LSFG.
++if(NX_LSFG)
++  set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
++  set(ZEROFG_VULKAN_HEADERS_DIR ${TP}/vulkan-headers/include CACHE PATH "" FORCE)
++  add_subdirectory(${TP}/zerofg ${CMAKE_CURRENT_BINARY_DIR}/zerofg EXCLUDE_FROM_ALL)
++  target_compile_options(zerofg PRIVATE -O2 -w -fvisibility=hidden)
++  target_include_directories(zerofg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/zerofg-include ${TP}/vulkan-headers/include)
++  list(APPEND GFX_C ${GFX}/vk_android/zerofg/zerofg_c.cc)
++endif()
+ # PEANUTS begin(linux): the mod libraries, as app/host/CMakeLists.txt makes them: libpn_mod_<name>.so per engine/mods/<name>, which engine/host/hle_mod.c opens by
+ # name for an observation gate nothing else serves (Mario Kart 8 Deluxe's CTGP cups and HUD since 0.2.0: without them the game crashed after a second). The
+ # AppImage carries them in usr/bin/lib, the host's RUNPATH, where dlopen finds them
+@@ -139,6 +148,10 @@
+   pkg_check_modules(DRM REQUIRED IMPORTED_TARGET libdrm)
+   target_link_libraries(nxhost PRIVATE PkgConfig::DRM)
+ endif()
++if(NX_LSFG)
++  target_compile_definitions(nxhost PRIVATE NX_ZEROFG)
++  target_link_libraries(nxhost PRIVATE zerofg::zerofg)
++endif()
+ target_link_libraries(nxhost PRIVATE peanuts_rt)   # PEANUTS(linux): the companion runtime (C++)
+ set_target_properties(nxhost PROPERTIES LINKER_LANGUAGE CXX)   # PEANUTS(linux): link with the C++ driver so libstdc++ comes in (the host is C)
+ set_target_properties(nxhost PROPERTIES OUTPUT_NAME nxhost_${GAME})
+diff --git a/linux/host/zerofg-include/vulkan/vulkan.h b/linux/host/zerofg-include/vulkan/vulkan.h
+new file mode 100644
+--- /dev/null
++++ b/linux/host/zerofg-include/vulkan/vulkan.h
+@@ -0,0 +1,5 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * third_party/vulkan-headers has no umbrella header, and ZeroFG includes this one. No platform (window system) parts. */
++#pragma once
++#include <vulkan/vk_platform.h>
++#include <vulkan/vulkan_core.h>

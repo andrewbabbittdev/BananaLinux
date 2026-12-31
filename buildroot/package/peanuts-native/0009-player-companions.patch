@@ -1,0 +1,21 @@
+--- a/engine/peanuts/peanuts.c
++++ b/engine/peanuts/peanuts.c
+@@ -752,7 +752,7 @@
+ }
+ static int rt_find_package(char *dir, size_t n, uint64_t *title) {
+     uint64_t want = rt_running_title();
+-    char roots[3][512]; int nroots = 0;
++    char roots[4][512]; int nroots = 0;
+     snprintf(roots[nroots++], sizeof roots[0], "%s/../peanuts", dm_module_dir());
+     // A code-mod build in the chosen build folder lives at <title>/mod-<hash>/pack. Its companion is still installed beside the
+     // normal pack, at <title>/peanuts, not inside the variant. App-owned packs already share <packs>/peanuts through the first root.
+@@ -772,6 +772,9 @@
+         for (const char *q = romfs; q < (nup ? nup : romfs + strlen(romfs)); q++) if (*q == '/') slash = q;
+         if (slash) snprintf(roots[nroots++], sizeof roots[0], "%.*s/%016" PRIX64 "-work/peanuts", (int)(slash - romfs), romfs, want);
+     }
++    // The player's companions folder on the card, searched last so that one installed beside the game replaces it
++    const char *library = getenv("PN_COMPANION_ROOT");
++    if (library) snprintf(roots[nroots++], sizeof roots[0], "%s", library);
+     for (int r = 0; r < nroots; r++) if (rt_scan_root(roots[r], want, /*allow_old=*/0, dir, n, title)) return 1;
+     for (int r = 0; r < nroots; r++) if (rt_scan_root(roots[r], want, /*allow_old=*/1, dir, n, title)) return 1;   // fall back to ".old" before giving up, see comment above
+     return 0;

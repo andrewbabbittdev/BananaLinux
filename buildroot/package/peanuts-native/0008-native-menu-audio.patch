@@ -1,0 +1,22 @@
+--- a/linux/shim/shim_aaudio.c
++++ b/linux/shim/shim_aaudio.c
+@@ -10,6 +10,9 @@
+ static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+ static unsigned audio_streams;
+ static _Atomic int audio_failed;
++extern void banana_menu_audio_reset(void) __attribute__((weak));
++int banana_menu_audio_lock(void) { pthread_mutex_lock(&audio_lock); return !atomic_load(&audio_failed); }
++void banana_menu_audio_unlock(void) { pthread_mutex_unlock(&audio_lock); }
+ static bool SDLCALL device_event(void *ctx, SDL_Event *event) {
+     if (event->type != SDL_EVENT_AUDIO_DEVICE_REMOVED || event->adevice.recording) return true;
+     AAudioStream *s = ctx;
+@@ -61,7 +64,8 @@
+     pthread_mutex_lock(&audio_lock);
+     if (atomic_load(&audio_failed)) {
+         if (audio_streams) { pthread_mutex_unlock(&audio_lock); return AAUDIO_ERROR_DISCONNECTED; }
+-        // Only this bridge owns SDL audio. Drop the zombie once no callback or other stream can use it.
++        // Menu streams share this device and lock; discard them before SDL invalidates their pointers.
++        if (banana_menu_audio_reset) banana_menu_audio_reset();
+         SDL_QuitSubSystem(SDL_INIT_AUDIO);
+         atomic_store(&audio_failed, 0);
+     }

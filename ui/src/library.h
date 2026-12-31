@@ -45,6 +45,9 @@ namespace banana
 		bool fav = false;
 	};
 
+	// the icon JPEG a .nup holds; "" without one
+	std::string nupIcon(const std::string& path);
+
 	struct Shelf
 	{
 		SystemDef def;

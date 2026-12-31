@@ -1,0 +1,12 @@
+--- a/engine/host/hle_fs.c
++++ b/engine/host/hle_fs.c
+@@ -415,6 +415,9 @@
+         g_mnt[s].txn_root = g_mnt[k].txn_root;
+     } else if (txn) {
+         char work[1100], neu[1100]; snprintf(work, sizeof work, "%s.work", dir); snprintf(neu, sizeof neu, "%s.new", dir);
++        // DM_SAVE_WORK keeps the working copy out of the saves folder. .new and the journal stay beside the save: recovery only takes siblings
++        const char *stage = getenv("DM_SAVE_WORK"), *slash = strrchr(dir, '/');
++        if (stage && *stage) snprintf(work, sizeof work, "%s/%s.work", stage, slash ? slash + 1 : dir);
+         // a commit killed inside the file-level swap (plat_rename_swap on Android: the save folder is updated in place) is finished. A journal that recovery could not finish
+         // (a full disk, an I/O error) still needs its .new: keep it, and the save, for the next mount
+         int pend = save_journal_pending(dir);

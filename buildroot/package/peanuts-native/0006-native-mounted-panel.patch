@@ -1,0 +1,61 @@
+--- a/engine/gfx/vk_android/vka_present.c
++++ b/engine/gfx/vk_android/vka_present.c
+@@ -121,6 +121,15 @@
+ static struct { int state; VkFormat fmt; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME]; VkSampler samp[2]; } g_rot;
+ static int rot_rotates(VkSurfaceTransformFlagBitsKHR t) { return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR; }
+ static int rot_quarter(VkSurfaceTransformFlagBitsKHR t) { return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR; }
++static VkSurfaceTransformFlagBitsKHR image_transform(VkSurfaceTransformFlagBitsKHR surface) {
++#ifdef NX_BANANA
++    extern VkSurfaceTransformFlagBitsKHR banana_vk_rotation(void);
++    (void)surface;
++    return banana_vk_rotation();
++#else
++    return surface;
++#endif
++}
+ static int stretch_wanted(void) { return VKA_ENV("DM_VK_STRETCH", 0) != 0; }   // Game settings › Display: Stretch to screen
+ static int picture_size(void) { return vka_fit_size(VKA_ENV("DM_VK_PICTURE_SIZE", 100)); }   // the in-game panel's Picture size, % of the fitted (or stretched) size
+ static int rot_wanted(void) { return VKA_ENV("DM_VK_PRETRANSFORM", 1) != 0; }   // live: a change makes a new swapchain (present_one)
+@@ -776,6 +785,10 @@
+     // Pre-rotation: the surface's own rotation, when the swapchain can take it and the rotated copy is ready
+     if (rot_rotates(caps.currentTransform) && (caps.supportedTransforms & caps.currentTransform) && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+         && rot_wanted() && rot_ready(pick.format)) pre = caps.currentTransform;
++    VkSurfaceTransformFlagBitsKHR image_pre = image_transform(pre);
++    if (image_pre != pre && (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || !rot_ready(pick.format))) {
++        VRED("the mounted panel needs the rotated GPU copy"); return 0;
++    }
+     // The extent: the window's own size (the picture as the user sees it), turned for a quarter-turn preTransform. currentExtent is in the panel's orientation on phones but
+     // already in the window's on the emulator (gfxstream), so the window's size decides, and currentExtent is only the fallback
+     int ww = ANativeWindow_getWidth(g_win), wh = ANativeWindow_getHeight(g_win);
+@@ -796,10 +809,10 @@
+         g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
+     }
+     if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
+-    g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_fsr = fsr_wanted();
++    g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = image_pre; g_sview_fsr = fsr_wanted();
+     g_nimg = MAXIMG; vk.vkGetSwapchainImagesKHR(V.dev, sw, &g_nimg, g_simg);
+     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+-    if (rot_rotates(pre) || vka_swap_rb()) rot_ready(pick.format);
++    if (rot_rotates(image_pre) || vka_swap_rb()) rot_ready(pick.format);
+     for (uint32_t i = 0; i < g_nimg; i++) {
+         vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_sdone[i]);
+         {   // the rotated copy, the FSR passes and the overlay (ovl_draw) draw into the swapchain image
+@@ -814,6 +827,8 @@
+     VLOG("swapchain %ux%u, %u images, format %d, FIFO, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, pre, caps.currentTransform,
+          rot_rotates(pre) ? ": pre-rotated" : rot_rotates(caps.currentTransform) ? ": the compositor rotates" : "", g_refresh_ns ? 1e9 / g_refresh_ns : 0.0,
+          V.display_timing ? ", display timing" : "");
++    if (image_pre != pre) VLOG("mounted panel: GPU image transform %#x, logical %ux%u", image_pre,
++        rot_quarter(image_pre) ? ext.height : ext.width, rot_quarter(image_pre) ? ext.width : ext.height);
+     return 1;
+ }
+ static void window_take(void) {   // g_pmu held
+@@ -875,7 +890,8 @@
+     if ((ww != ew || wh != eh) && (ww != eh || wh != ew)) { g_recreate = 1; return; }
+     if (g_rot.state < 0 || !rot_wanted()) return;
+     VkSurfaceCapabilitiesKHR caps;
+-    if (!vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps) && caps.currentTransform != g_pre && (rot_rotates(caps.currentTransform) || rot_rotates(g_pre))) {
++    if (!vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps) && image_transform(caps.currentTransform) != g_pre &&
++        (rot_rotates(image_transform(caps.currentTransform)) || rot_rotates(g_pre))) {
+         VLOG("surface rotation %#x → %#x: new swapchain", g_pre, caps.currentTransform);
+         g_recreate = 1;
+     }

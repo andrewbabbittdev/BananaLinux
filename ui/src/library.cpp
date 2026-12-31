@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <sstream>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <glob.h>
@@ -224,8 +225,64 @@ namespace banana
 		return iconNames[rom] = base + tail;
 	}
 
+	static bool isNup(const std::string& path)
+	{
+		return path.size() > 4 && !strcasecmp(path.c_str() + path.size() - 4, ".nup");
+	}
+
+	// The icon JPEG in a .nup's first package that has one: record 3 of its meta block, which is not encrypted
+	// (superblock, table of contents, one 64 byte record a package). "" for a file without one.
+	std::string nupIcon(const std::string& path)
+	{
+		std::ifstream f(path, std::ios::binary);
+		auto le = [](const unsigned char* p, int n) { uint64_t v = 0; while (n--) v = v << 8 | p[n]; return v; };
+		auto readAt = [&](uint64_t off, void* to, size_t n) { return off < (1ULL << 62) && f.seekg((std::streamoff)off) && f.read((char*)to, (std::streamsize)n); };
+		unsigned char sb[16], th[48];
+		if (!readAt(0, sb, sizeof sb) || memcmp(sb, "NUP\x01", 4)) return "";
+		uint64_t toc = le(sb + 8, 8);
+		if (!readAt(toc, th, sizeof th) || memcmp(th, "TOC\x01", 4)) return "";
+		for (uint64_t i = 0, n = std::min<uint64_t>(le(th + 4, 4), 1024); i < n; i++)
+		{
+			unsigned char pkg[64];
+			if (!readAt(toc + sizeof th + sizeof pkg * i, pkg, sizeof pkg)) return "";
+			uint64_t off = le(pkg + 32, 8), size = le(pkg + 40, 4);
+			if (!off || size < 8 || size > (8u << 20)) continue;
+			std::string meta(size, 0);
+			if (!readAt(off, &meta[0], size)) return "";
+			for (size_t o = 0; o + 8 <= meta.size();)
+			{
+				const unsigned char* r = (const unsigned char*)meta.data() + o;
+				uint64_t len = le(r + 4, 4);
+				if (len > meta.size() - o - 8) break;
+				if (le(r, 2) == 3 && len > 3 && !memcmp(r + 8, "\xff\xd8\xff", 3)) return meta.substr(o + 8, len);
+				o += 8 + len;
+			}
+		}
+		return "";
+	}
+
+	// A .nup's icon as <data>/cache/icons/<name>.jpg, as it is in the file (256x256: nothing to scale)
+	static std::string nupIconCover(const std::string& dataDir, const std::string& rom)
+	{
+		std::string name = iconName(rom);
+		if (name.empty()) return "";
+		std::string dir = dataDir + "/cache/icons", out = dir + "/" + name + ".jpg";
+		struct stat st;
+		if (!stat(out.c_str(), &st)) return st.st_size > 0 ? out : "";
+		if (mkdir((dataDir + "/cache").c_str(), 0755) && errno != EEXIST) return "";
+		if (mkdir(dir.c_str(), 0755) && errno != EEXIST) return "";
+		std::string jpg = nupIcon(rom), tmp = out + ".tmp";
+		FILE* f = fopen(tmp.c_str(), "wb");
+		if (!f) return "";
+		bool ok = fwrite(jpg.data(), 1, jpg.size(), f) == jpg.size();
+		ok = !fclose(f) && ok;	// (an empty file: no icon, asked once)
+		if (!ok || rename(tmp.c_str(), out.c_str())) { unlink(tmp.c_str()); return ""; }
+		return jpg.empty() ? "" : out;
+	}
+
 	static std::string romIconCover(const std::string& dataDir, const std::string& rom)
 	{
+		if (isNup(rom)) return nupIconCover(dataDir, rom);
 		static int size = 0;
 		if (!size)
 		{
@@ -1273,7 +1330,7 @@ namespace banana
 			r.resumeEyebrow = g.last > 0 ? "Last played" : "Not played yet";
 			r.resumeTitle = g.title;
 			r.resumeBox = g.box; r.resumeCart = g.cart; r.resumeLabel = g.label;
-			if (g.box.empty() && g.cart.empty() && g.label.empty() && isDsRom(g.path, s.def.id))
+			if (g.box.empty() && g.cart.empty() && g.label.empty() && (isDsRom(g.path, s.def.id) || isNup(g.path)))
 				r.resumeLabel = romIconCover(dataDir, g.path);	// the game's own icon on the chip's cartridge
 			else if (dsCartIcons && isDsRom(g.path, s.def.id))
 			{
@@ -1308,8 +1365,8 @@ namespace banana
 		if (g.topPicked || g.bottomPicked) r.bottomBox = g.boxBottom;
 		r.bottomPicked = g.bottomPicked;
 		const std::string& bottomBox = g.topPicked || g.bottomPicked ? g.boxBottom : g.box;
-		if (r.box.empty() && isDsRom(g.path, systemOf(i).id)) r.box = romIconCover(dataDir, g.path);	// its own icon
-		r.marquee = isDsRom(g.path, systemOf(i).id) ? romIconCover(dataDir, g.path) : g.marquee;	// (a DS game: its icon)
+		if (r.box.empty() && (isDsRom(g.path, systemOf(i).id) || isNup(g.path))) r.box = romIconCover(dataDir, g.path);	// its own icon
+		r.marquee = isDsRom(g.path, systemOf(i).id) || (g.marquee.empty() && isNup(g.path)) ? romIconCover(dataDir, g.path) : g.marquee;	// (a DS game: its icon)
 		std::string ext = lower(g.path.substr(g.path.rfind('.') + 1));
 		// the DS ROM's own icon on the cartridge: when there is no art (from inside a .zip too), or on every one when the
 		// owner picked the icons (DS cartridges: Game icon). Never over a source picked for the bottom screen

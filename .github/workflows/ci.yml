@@ -42,14 +42,14 @@ jobs:
           fi
           magick -version
       # banana-fetch's 7z and RAR checks: the official 7zz (Ubuntu's 7zip has no RAR), the version the image builds
-      - name: Cache CI host tools (7zz, libsmb2, Buildroot)
+      - name: Cache CI host tools (7zz, libsmb2, BananaDS, Buildroot)
         id: ci-tools-cache
         uses: actions/cache@v4
         with:
           path: |
             /tmp/ci-tools
             /tmp/br
-          key: ci-tools-v1-7z2603-libsmb2-6.2-br-2026.02.3
+          key: ci-tools-v1-7z2603-libsmb2-6.2-bananads-b735f96-br-2026.02.3
       - name: 7-Zip
         run: |
           if [ ! -x /tmp/ci-tools/bin/7zz ]; then
@@ -78,6 +78,24 @@ jobs:
           pkg-config --modversion libsmb2
       - name: banana-ui and its helpers (headless test, both panel sizes; Files' servers; archives, the session, the runner)
         run: make test
+      # Peanuts Native's frontend and preparation tools (the RG DDS): its menu is built from BananaDS's, at the commit
+      # the image builds. The host and runtime themselves are a PC build of their own and aren't made here.
+      - name: Peanuts Native (frontend and preparation tests, its settings in banana-ui)
+        run: |
+          rev=$(sed -n 's/^BANANADS_VERSION = //p' buildroot/package/bananads/bananads.mk)
+          src=/tmp/ci-tools/bananads-$rev
+          if [ ! -f "$src/bananads/src/menu.c" ]; then
+            git init -q "$src"
+            git -C "$src" fetch -q --depth 1 https://github.com/Bananalinux/SuperDrastic.git "$rev"
+            git -C "$src" checkout -qf FETCH_HEAD
+          fi
+          # patched as Buildroot does it (BR2_GLOBAL_PATCH_DIR), in a copy so the cached checkout stays clean
+          cp -a "$src" "$RUNNER_TEMP/bananads"
+          for p in buildroot/patches/bananads/*.patch buildroot/board/rgdds/patches/bananads/*.patch; do
+            patch --batch --forward -s -d "$RUNNER_TEMP/bananads" -p1 < "$p"
+          done
+          make -C buildroot/package/peanuts-native host test MENU_SOURCE="$RUNNER_TEMP/bananads/bananads/src"
+          sh buildroot/package/peanuts-native/tests/settings-test.sh "$PWD/ui/banana-ui"
       # the runner's Chrome and Firefox load the page; the wasm engine is the committed one (no Emscripten here):
       # engine.test.js compares its pictures with banana-ui's and warns when it was built from other sources
       - name: Theme Studio (expressions, the browser's engine against banana-ui, the preview server, Chrome, Firefox, the schema)

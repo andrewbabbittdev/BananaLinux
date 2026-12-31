@@ -1,0 +1,17 @@
+diff --git a/scripts/pack_android.py b/scripts/pack_android.py
+--- a/scripts/pack_android.py
++++ b/scripts/pack_android.py
+@@ -1592,6 +1592,5 @@ def main():
+             print('  modules kept as they are (--keep-code)')
+         else:
+-            work = folder.parent / f'{app:016X}-work'
+             game_nros = collect_nros(exe, romfs, work, a.in_process)
+             modnros, modnro_rows = mod_nros(a.mod_nro)   # NROs from mods
+             nros = game_nros | modnros
+@@ -1605,5 +1604,5 @@ def main():
+         if a.code_only: print(f'done: the modules in {out} (--code-only: pack.tsv and the shaders unchanged)'); return
+         if a.keep_code:
+-            coll = collected_nros(folder.parent / f'{app:016X}-work')   # the collected NROs the keys were made from, when this machine collected them
++            coll = collected_nros(work)   # the collected NROs the keys were made from, when this machine collected them
+             upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()} | mod_nros(a.mod_nro)[0], out, g, xmod_files)   # | the mods' NROs   # xmod_files. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
+         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')

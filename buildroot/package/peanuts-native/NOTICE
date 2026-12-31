@@ -1,0 +1,57 @@
+Peanuts Native for BananaOS
+
+Port sources: GPL-3.0-or-later.
+Peanuts Native: https://github.com/igawa6/peanuts-native
+Pinned source: cd676cc6d68df43675f784ad2942ad8f6ce42a57
+
+The Linux host import comes from the user's working ROCKNIX Peanuts port,
+based on igawa6/peanuts-native pull request 130. BananaOS integration is
+kept in separate patches and native UI sources.
+
+The app compiles unchanged BananaOS KMS, evdev, colour, JSON and software
+renderer sources and ROCKNIXDS Pixel raster code. Preserve their MIT
+notices when distributing their source or binaries.
+Pixelify Sans is distributed under SIL Open Font License 1.1.
+The shared in-game menu and translations come from BananaDS in
+https://github.com/Bananalinux/SuperDrastic at
+b735f96b3acf8bfaba12004c7a7d53a3e95d5355, under its GPL-3.0-or-later
+license. Retain the SuperDrastic contributors' MIT notice as well.
+stb_truetype and stb_image retain their MIT/public-domain notices.
+The three menu WAV files are BananaOS's existing ROCKNIXDS Pixel assets;
+preserve the BananaOS and ROCKNIXDS Pixel MIT notices with them.
+SDL3 is distributed under the zlib license.
+ZeroFG 1.3.0 (https://github.com/ZeroFGLabs/ZeroFG), Copyright 2026 hy300leosquizz
+and the ZeroFG contributors, is used unchanged under Apache-2.0. Its pacing is
+Peanuts' C port of Eden's and lsfg-vk's frame generation (GPL-3.0-or-later);
+no Lossless.dll is shipped (LSFG uses the player's own).
+FFmpeg 8.1.4 (https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz) is built unchanged
+as shared libraries under LGPL-2.1-or-later, with the configure options in
+build-host.sh: only the H.264, HEVC and AAC decoders. Those codecs may be covered
+by patents in some countries.
+Vulkan-Headers and Vulkan-Loader retain their upstream license notices.
+CPython retains its PSF license and bundled third-party notices.
+The shader translator is Peanuts' own, built on Ryujinx's (MIT) with .NET
+NativeAOT; the parts of .NET compiled into it retain their MIT license and
+ThirdPartyNotices.txt.
+Capstone/lz4 wheels retain their packaged license files.
+Zstandard and SPIRV-Tools retain their upstream license notices.
+The ZBIC decoder is built from Peanuts' BSD/MIT vendored source;
+the GPL-2.0 PyPI zbic wheel is not bundled.
+
+No companion is part of the image. build-companion.sh builds some Pokemon ones
+for a player from Eden Duo Companions,
+https://github.com/igawa6/eden-duo-companions at
+2d79305d5bfb21d644a359fb84ffb4c29be853f2, GPL-3.0-or-later, with its vendored
+stb headers (public domain or MIT) and, for the Legends games, ooz
+(GPL-3.0-or-later), LZ4 1.10.0 (BSD-2-Clause), and nlohmann/json (MIT) and the
+BCn decoder (MPL-2.0) from Peanuts' third_party.
+
+Peanuts' third_party/README.md and NOTICE record the upstream components,
+including the GPL companion runtime, GPL shader translator, MIT libraries,
+BSD video decoders, MPL texture decoder and SIL OFL font.
+
+This development tree is not a complete dependency-license bundle.
+Before distributing a playable binary package, include each bundled
+dependency's notices and the corresponding source/build material,
+including dependencies supplied as wheels or NuGet packages.
+No games, console firmware or keys are supplied.

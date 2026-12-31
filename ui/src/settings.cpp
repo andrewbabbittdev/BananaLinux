@@ -500,7 +500,7 @@ namespace banana
 			{ "fds", { "Nintendo", "Famicom Disk System" } }, { "gameandwatch", { "Nintendo", "Game & Watch" } },
 			{ "gb", { "Nintendo", "Game Boy" } }, { "gba", { "Nintendo", "Game Boy Advance" } }, { "gbc", { "Nintendo", "Game Boy Color" } },
 			{ "nes", { "Nintendo", "NES" } }, { "n64", { "Nintendo", "Nintendo 64" } }, { "pokemini", { "Nintendo", "Pokémon mini" } },
-			{ "snes", { "Nintendo", "Super Nintendo" } }, { "virtualboy", { "Nintendo", "Virtual Boy" } },
+			{ "snes", { "Nintendo", "Super Nintendo" } }, { "switch", { "Nintendo", "Switch" } }, { "virtualboy", { "Nintendo", "Virtual Boy" } },
 			{ "sega32x", { "Sega", "32X" } }, { "gamegear", { "Sega", "Game Gear" } }, { "mastersystem", { "Sega", "Master System" } },
 			{ "megacd", { "Sega", "Mega CD" } }, { "megadrive", { "Sega", "Mega Drive" } }, { "sg-1000", { "Sega", "SG-1000" } },
 			{ "neogeo", { "SNK", "Neo Geo" } }, { "ngp", { "SNK", "Neo Geo Pocket" } }, { "ngpc", { "SNK", "Neo Geo Pocket Color" } },
@@ -837,6 +837,60 @@ namespace banana
 		items.back().hints = { "BananaFront for the systems tested on it, RetroArch for the rest.", "BananaOS's own: lighter on the battery and quicker to start, with RetroArch's saves and settings.", "Always RetroArch, with its own menu and Core Downloader." };
 		add(O, "gamepad", "Second screen", "What the other screen shows while a game plays.", "", "ra_second", {}, {}, Item::PAGE);
 		add(O, "picture", "Picture & sound", "Shader, screen border, VSync and audio latency for RetroArch games.", "", "ra_picture", {}, {}, Item::PAGE);
+		if (board_() == "rgdds")
+		{
+			const char* T = "Nintendo Switch";
+			const std::string conf = data + "/peanuts.conf";
+			// (its row is in Per system configurations: addSystemRows)
+			add(T, "gamepad", "Emulator", "The emulator for Switch games.", conf, "peanuts_core", { "Peanuts Native" }, { "peanuts" });
+			// (the Android app's names and words for the same settings, in its order)
+			add(T, "gear", "Console language", "The default language and region every game starts in. A game's own Game language setting can still override it.",
+				conf, "peanuts_lang", { "BananaOS language", "English (US)", "English (UK)", "Japanese", "French", "French (Canada)",
+				"German", "Italian", "Spanish (Spain)", "Spanish (Latin America)", "Dutch", "Portuguese", "Portuguese (Brazil)",
+				"Russian", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Polish", "Thai" },
+				{ "default", "en-US", "en-GB", "ja", "fr", "fr-CA", "de", "it", "es", "es-419", "nl", "pt", "pt-BR", "ru", "ko",
+				"zh-Hans", "zh-Hant", "pl", "th" });
+			items.back().def = "default";
+			add(T, "gamepad", "Console mode", "Docked draws as on a TV, up to 1080p. Handheld draws as on the Switch's own screen, up to 720p, which is lighter. Auto is handheld where the game allows it.",
+				conf, "peanuts_mode", { "Auto", "Each game's own", "Handheld", "Docked" }, { "auto", "profile", "handheld", "docked" });
+			items.back().def = "auto";
+			add(T, "picture", "Resolution scale", "Draws the game's picture at a multiple of the size the game asks for. Above 1x is sharper and needs more of the GPU, below 1x is lighter. From the next start.",
+				conf, "peanuts_scale", { "0.5x", "0.75x", "1x (the game's own)", "1.25x", "1.5x", "2x" }, { "0.5", "0.75", "1", "1.25", "1.5", "2" });
+			items.back().def = "1";
+			add(T, "picture", "Display", "Fit keeps the game's shape with bars at its sides, Stretch fills the screen, and Fill lets a game that can draw for this screen's shape fill it.",
+				conf, "peanuts_fit", { "Fit (keep aspect)", "Stretch to screen", "Fill the screen" }, { "fit", "full", "fill" });
+			items.back().def = "fit";
+			add(T, "picture", "CRT filter", "Draws the picture as a CRT shows it: scanlines, and for the CRT looks an aperture-grille mask and a vignette, curved as well.",
+				conf, "peanuts_crt", { "Off", "Scanlines", "CRT", "Curved CRT", "Dot matrix", "LCD3x" }, { "0", "1", "2", "3", "4", "5" });
+			items.back().hints = { "The picture as the game draws it.", "Scanlines.", "Scanlines, mask and vignette.",
+				"As CRT, with a curved screen.", "A handheld LCD's dots.", "An LCD's RGB subpixels." };
+			items.back().def = "0";
+			add(T, "gamepad", "Frame rate cap", "The highest frame rate games run at. A lower cap saves battery and keeps the device cooler. A game that doesn't support a cap won't start with it.",
+				conf, "peanuts_fps", { "Default", "30 fps", "60 fps" }, { "profile", "30", "60" });
+			items.back().def = "profile";
+			add(T, "picture", "Frame generation", "Draws frames between the game's own, for smoother motion with a little more input delay. ZeroFG is built in. LSFG uses your own Lossless.dll, in the card's bios folder.",
+				conf, "peanuts_framegen", { "Off", "ZeroFG", "LSFG" }, { "off", "on", "lsfg" });
+			items.back().def = "off";
+			add(T, "picture", "Motion estimation resolution", "How finely LSFG follows movement. Lower is faster. ZeroFG doesn't use it.",
+				conf, "peanuts_flow", { "25%", "50%", "75%", "100%" }, { "25", "50", "75", "100" });
+			items.back().def = "50";
+			add(T, "gamepad", "Hold 60 fps", "Keeps a game at 60 when a frame is late, instead of dropping to 30. Heavy scenes may slow down. Only some games support it.",
+				conf, "peanuts_hold60", { "Off", "On" }, { "off", "on" });
+			items.back().def = "off";
+			add(T, "gear", "Pause on return", "After a sleep, the game waits in its menu until you go on.",
+				conf, "peanuts_pause", { "Off", "On" }, { "off", "on" });
+			items.back().def = "off";
+			add(T, "gear", "Learn shaders while playing", "Remembers the effects a game uses while you play and makes them ready before its next start. From the second start on, objects no longer show up late because of them.",
+				conf, "peanuts_learn", { "On", "Off" }, { "on", "off" });
+			items.back().def = "on";
+			add(T, "gamepad", "Rumble", "The handheld's motor, or a controller's.", conf, "peanuts_rumble", { "On", "Off" }, { "on", "off" });
+			items.back().def = "on";
+			add(T, "gamepad", "Second screen", "What the other screen shows while Switch games play.",
+				conf, "peanuts_panel", { "Companion", "Game panel", "Off" }, { "companion", "panel", "off" });
+			items.back().hints = { "The game's companion, or the game panel when it has none.",
+				"Play time, clock, battery and frame rate, with tiles for the menu, companion and quit.", "The other screen stays dark." };
+			items.back().def = "companion";
+		}
 		if (access(azaharTool.c_str(), X_OK) == 0)
 		{
 			// Azahar RF's settings, in their own file: run-azahar hands them over with the game's own values on top. A row
@@ -1869,6 +1923,7 @@ namespace banana
 				{ "ra_picture", "Picture & sound" },	// (a submenu: its shader's "Off" is not the page's state)
 				{ "ra_systems", "Per system configurations" },
 				{ "n3ds", "Nintendo 3DS" },
+				{ "ra_sys.switch", "Nintendo Switch", "peanuts_core" },
 				{ "n3ds_buttons", "3DS buttons" },
 				{ "net_bt", "Bluetooth", "bluetooth" },
 				{ "net_share", "File sharing", "share" },
@@ -2375,6 +2430,14 @@ namespace banana
 			it.section = "Per system configurations";
 			it.icon = "gamepad"; it.label = systemRowLabel("psp"); it.key = "ra_sys.psp"; it.kind = Item::PAGE;
 			it.help = "The screens PSP games play on.";
+			rows.push_back(it);
+		}
+		if (itemByKey("peanuts_panel"))
+		{
+			Item it;
+			it.section = "Per system configurations";
+			it.icon = "gamepad"; it.label = systemRowLabel("switch"); it.key = "ra_sys.switch"; it.kind = Item::PAGE;
+			it.help = "This system's own settings: its emulator, picture and second screen.";
 			rows.push_back(it);
 		}
 		auto key = [](const std::string& l) { std::string k = l; for (auto& c : k) c = (char)std::tolower((unsigned char)c); return k; };
@@ -4228,7 +4291,7 @@ namespace banana
 		}
 		if (row < 4)
 		{
-			if (pw.size() < entryMax) pw += keyChar(urlKeys(), layer, row, col);
+			if (typedSize() < entryMax) pw += keyChar(urlKeys(), layer, row, col);
 			message.clear();
 			return MOVED;
 		}
@@ -4236,7 +4299,7 @@ namespace banana
 		{
 		case 0: layer = layer == 1 ? 0 : 1; break;
 		case 1: layer = layer == 2 ? 0 : 2; break;
-		case 2: if (pw.size() < entryMax) pw += ' '; break;
+		case 2: if (typedSize() < entryMax) pw += ' '; break;
 		case 3: popChar(pw); break;
 		case 4: return finishEntry();
 		}
@@ -4267,15 +4330,16 @@ namespace banana
 			return MOVED;
 		case Key::A: return keyboardKey(krow, kcol);
 		case Key::B:
-			if (pw.empty() && (entry == ENTRY_SEARCH || entry == ENTRY_HOME_FOLDER)) { close(); return CLOSED; }
+			if (pw.empty() && (entry == ENTRY_SEARCH || entry == ENTRY_HOME_FOLDER || entry == ENTRY_EXTERNAL)) { close(); return CLOSED; }
 			if (pw.empty()) { page = entryBack; message.clear(); return MOVED; }
 			popChar(pw);
 			return MOVED;
 		case Key::X: layer = layer == 1 ? 0 : 1; return MOVED;
 		case Key::L: layer = layer == 2 ? 0 : 2; return MOVED;	// the symbols
-		case Key::Y: if (pw.size() < entryMax) pw += ' '; return MOVED;
+		case Key::Y: if (typedSize() < entryMax) pw += ' '; return MOVED;
 		case Key::START: return keyboardKey(4, FKEYS[4].c0);
 		case Key::SELECT:
+			if (entry == ENTRY_EXTERNAL) { close(); return CLOSED; }
 			// Files' names and its servers' fields: back with nothing changed (B takes a character off, and Rename starts with
 			// the whole name)
 			if (entry != ENTRY_FOLDER && entry != ENTRY_RENAME && entry != ENTRY_SERVER) return NONE;
@@ -4688,7 +4752,7 @@ namespace banana
 			text(shown, true, 22, 70, 165, p.ink);
 		}
 		be->fill(std::round(X(72 + w)), std::round(X(166)), std::round(X(10)), std::round(X(24)), p.accent);	// the cursor
-		std::string n = std::to_string(pw.size()) + (pw.size() == 1 ? " character" : " characters");
+		std::string n = std::to_string(typedSize()) + (typedSize() == 1 ? " character" : " characters");
 		if (entry == ENTRY_SEARCH && searchCount)
 		{
 			int m = pw.empty() ? -1 : searchCount(pw);
@@ -4722,7 +4786,7 @@ namespace banana
 		{
 			// at the right: the length of a password; for a search the games it finds (a bare number there read as a
 			// match count)
-			std::string n = std::to_string(pw.size());
+			std::string n = typedCount();
 			if (entry == ENTRY_SEARCH && searchCount)
 			{
 				int m = pw.empty() ? -1 : searchCount(pw);
@@ -4790,7 +4854,7 @@ namespace banana
 		std::vector<Chip> cs = { { Key::B, "B", pw.empty() ? "Back" : "Delete" }, { Key::X, "X", "Shift" } };
 		// Files' names: SELECT leaves it as it was, in Y Space's place (five chips don't fit the 640 px row; Y still types
 		// a space, as the Space key and the help say)
-		if (entry == ENTRY_FOLDER || entry == ENTRY_RENAME) cs.push_back({ Key::SELECT, "SELECT", "Cancel" });
+		if (entry == ENTRY_FOLDER || entry == ENTRY_RENAME || entry == ENTRY_EXTERNAL) cs.push_back({ Key::SELECT, "SELECT", "Cancel" });
 		// a server's address: L's keys that type a piece of an address, named where the buttons are, since only the help
 		// said where they were, in Y Space's place (an address has no spaces)
 		else if (entry == ENTRY_HS_URL) cs.push_back({ Key::L, "L", layer == 2 ? "abc" : ".com, https://" });
@@ -7517,10 +7581,23 @@ namespace banana
 		pgRa.clear();
 		pgRaKey = system + "/" + romName;
 		const bool n3ds = system == "3ds" && itemByKey("n3ds");	// (Azahar RF's rows, in files of their own)
-		if (n3ds || (!nds && !system.empty() && itemByKey("ra_screen." + system)))
+		const bool peanuts = system == "switch" && itemByKey("peanuts_panel");
+		if (peanuts || n3ds || (!nds && !system.empty() && itemByKey("ra_screen." + system)))
 		{
 			struct Spec { const char* label; const char* head; const char* help; const char* file; std::string key; };
-			const std::vector<Spec> specs = n3ds ? std::vector<Spec>{
+			const std::vector<Spec> specs = peanuts ? std::vector<Spec>{
+				{ "Console mode", "This game's console mode", "Docked or handheld graphics. Needs a restart of the game.", "mode", "peanuts_mode" },
+				{ "Resolution scale", "This game's resolution scale", "The size the game's picture is drawn at. Above 1x is sharper and heavier, below 1x is lighter. From the next start.", "scale", "peanuts_scale" },
+				{ "Display", "This game's display", "How the game's picture fits the screen. Needs a restart of the game.", "fit", "peanuts_fit" },
+				{ "CRT filter", "This game's CRT filter", "Draws the picture as a CRT shows it. Needs a restart of the game.", "crt", "peanuts_crt" },
+				{ "Frame rate cap", "This game's frame rate cap", "Only applied if the game's profile supports it.", "fps", "peanuts_fps" },
+				{ "Frame generation", "This game's frame generation", "Draws frames between the game's own. Needs a restart of the game.", "framegen", "peanuts_framegen" },
+				{ "Hold 60 fps", "This game's Hold 60 fps", "Only some games support it. Needs a restart of the game.", "hold60", "peanuts_hold60" },
+				{ "Pause on return", "This game's pause on return", "After a sleep, the game waits in its menu.", "pause", "peanuts_pause" },
+				{ "Game language", "This game's language", "The language this game starts in. Needs a restart of the game.", "lang", "peanuts_lang" },
+				{ "Rumble", "This game's rumble", "Needs a restart of the game.", "rumble", "peanuts_rumble" },
+				{ "Second screen", "This game's second screen", "What the other screen shows while this game plays.", "panel", "peanuts_panel" },
+			} : n3ds ? std::vector<Spec>{
 				{ "Renderer", "This game's renderer", "What draws this game. Needs a restart of the game.", "renderer", "renderer" },
 				{ "Vulkan driver", "This game's Vulkan driver", "The driver for this game. Needs a restart of the game.", "driver", "driver" },
 				{ "Resolution", "This game's resolution", "How finely this game is drawn.", "resolution", "resolution" },
@@ -7545,8 +7622,9 @@ namespace banana
 				const Item* si = itemByKey(sp.key);
 				if (!si) continue;
 				PgRa r;
-				r.label = sp.label; r.head = sp.head; r.file = std::string(n3ds ? "3ds-per-game-" : "ra-per-game-") + sp.file + ".conf";
-				r.help = joinTr(sp.help, n3ds ? homeLook ? "Same as system: as in DS & 3DS > Nintendo 3DS." : "Same as system: as in Other systems > Nintendo 3DS."
+				r.label = sp.label; r.head = sp.head; r.file = std::string(peanuts ? "switch-per-game-" : n3ds ? "3ds-per-game-" : "ra-per-game-") + sp.file + ".conf";
+				r.help = joinTr(sp.help, peanuts ? "Same as system: as on its page in Other systems > Per system configurations."
+					: n3ds ? homeLook ? "Same as system: as in DS & 3DS > Nintendo 3DS." : "Same as system: as in Other systems > Nintendo 3DS."
 					: "Same as system: as on its page in Other systems > Per system configurations.");
 				// what the system has now: its own choice, else (Same as all) the general one
 				Item c = *si;
@@ -7966,6 +8044,29 @@ namespace banana
 		startEntry(ENTRY_SEARCH, "Search games", "Type a name", LIST, start);
 	}
 
+	void Settings::openText(const std::string& title, const std::string& sub, const std::string& start, size_t min, size_t max)
+	{
+		// (not open(): this needs none of the settings read, nor Wi-Fi and Bluetooth asked)
+		mOpen = true;
+		startEntry(ENTRY_EXTERNAL, title, sub, LIST, start);
+		entryMin = min;
+		entryMax = max;
+	}
+
+	size_t Settings::typedSize() const
+	{
+		if (entry != ENTRY_EXTERNAL) return pw.size();
+		return std::count_if(pw.begin(), pw.end(), [](char c) { return ((unsigned char)c & 0xC0) != 0x80; });
+	}
+
+	// the field's counter: with a limit to show for another program's text, whose help line can't be seen
+	std::string Settings::typedCount() const
+	{
+		std::string n = std::to_string(typedSize());
+		if (entry != ENTRY_EXTERNAL) return n;
+		return typedSize() < entryMin ? n + " / " + std::to_string(entryMin) + " min" : n + " / " + std::to_string(entryMax);
+	}
+
 	void Settings::openFolderName(const std::string& start)
 	{
 		open();
@@ -8035,6 +8136,11 @@ namespace banana
 	{
 		switch (entry)
 		{
+		case ENTRY_EXTERNAL:
+			if (typedSize() < entryMin || typedSize() > entryMax) return MOVED;
+			folderName = pw;
+			close();
+			return NAMED;
 		case ENTRY_WIFI:
 			if (!wifi::passwordOk(pw))
 			{

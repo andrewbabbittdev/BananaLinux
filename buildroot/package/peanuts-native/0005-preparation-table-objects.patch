@@ -1,0 +1,77 @@
+--- a/scripts/tables.py
++++ b/scripts/tables.py
+@@ -41,8 +41,13 @@
+     pass
+ 
+ 
++def git_args(tree, *args):
++    tree = Path(tree).resolve()
++    return ['git', '--git-dir', str(tree), *args] if (tree / 'HEAD').is_file() and (tree / 'objects').is_dir() else ['git', *args]
++
++
+ def git(tree, *args, data=None, check=True, env=None):
+-    r = subprocess.run(['git', *args], cwd=tree, input=data, capture_output=True, env=env)
++    r = subprocess.run(git_args(tree, *args), cwd=tree, input=data, capture_output=True, env=env)
+     if check and r.returncode: raise Problem(f'git {" ".join(args[:3])} in {tree}: {r.stderr.decode(errors="replace").strip()[-400:]}')
+     return r
+ 
+@@ -91,7 +96,7 @@
+     """Blobs out of a git object database, one git cat-file process"""
+     def __init__(self, where):
+         self.where = where
+-        self.p = subprocess.Popen(['git', 'cat-file', '--batch'], cwd=where, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++        self.p = subprocess.Popen(git_args(where, 'cat-file', '--batch'), cwd=where, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))   # a partial clone must not fetch them one by one: get() fetches the lot
+ 
+     def here(self, blobs):
+@@ -130,11 +135,12 @@
+     return [(g, n, b, s) for g, rows in manifests(tree, only).items() for n, (b, s) in sorted(rows.items())]
+ 
+ 
+-def get(tree, only=None, urls=None, say=print):
++def get(tree, only=None, urls=None, say=print, objects=None):
+     """Fills the tree's store with the tables its manifests name. From the tree's own git objects when they are there (every full clone: no network),
+     else one fetch of the missing blobs by id, into a repository of its own inside the store that is deleted afterwards (the clone keeps its size).
+     → 0, or 1 with a line for each table that could not be had"""
+     tree = Path(tree)
++    object_tree = Path(objects) if objects else tree
+     rows = wanted(tree, only)
+     store = game.tables_store(tree)
+     need = {(b, n): s for g, n, b, s in rows if not has(store, b, n, s)}
+@@ -147,8 +153,8 @@
+     scratch = Path(tempfile.mkdtemp(prefix='.fetch-', dir=store))
+     sources = []
+     try:
+-        if checkout(tree):
+-            own = Objects(tree); sources.append(own)
++        if checkout(object_tree):
++            own = Objects(object_tree); sources.append(own)
+             got.update({b: own for b in own.here(blobs)})
+         missing = [b for b in blobs if b not in got]
+         if missing:
+@@ -171,7 +177,7 @@
+         shutil.rmtree(scratch, ignore_errors=True)
+     lost = [(g, n, b) for g, n, b, s in rows if not has(store, b, n, s)]
+     for g, n, b in lost: say(f'[RED] {g}/{n}: blob {b} is in neither this clone nor a remote ({"; ".join(lines) or "no remote had it"})')
+-    local = len({b for b, src in got.items() if checkout(tree) and src is sources[0]})
++    local = len({b for b, src in got.items() if checkout(object_tree) and src is sources[0]})
+     say(f'the large tables: {len(need) - len({(b, n) for g, n, b in lost})} of {len(need)} files written to {store} ({local} blobs from this clone{fetched}); '
+         f'{len(rows) - len(lost)} of {len(rows)} tables are there')
+     return 1 if lost else 0
+@@ -367,6 +373,7 @@
+     ap = argparse.ArgumentParser(description='The three large generated tables of a game, kept out of the working tree (peanuts-docs/development/tables.md)')
+     sub = ap.add_subparsers(dest='cmd', required=True)
+     p = sub.add_parser('get', help='fill the store with the tables the manifests name'); p.add_argument('--only', action='append', metavar='TITLE_ID'); p.add_argument('--for', dest='tree', metavar='TREE'); p.add_argument('--from', dest='urls', action='append', metavar='URL')
++    p.add_argument('--objects', metavar='TREE', help='read existing blobs from another clone without changing it')
+     p = sub.add_parser('check', help='every named table is in the store'); p.add_argument('--release', action='store_true')
+     p = sub.add_parser('path', help='the file the lookup reads'); p.add_argument('title_id'); p.add_argument('name')
+     p = sub.add_parser('paths', help='every named table read from the store, for the APK build'); p.add_argument('title_id', nargs='*')
+@@ -375,7 +382,7 @@
+     p = sub.add_parser('restore', help='maintainers: the tables back into games/'); p.add_argument('--all', action='store_true'); p.add_argument('--from', dest='urls', action='append', metavar='URL'); p.add_argument('title_id', nargs='*')
+     a = ap.parse_args(argv)
+     try:
+-        if a.cmd == 'get': return get(Path(a.tree).resolve() if a.tree else REPO, set(a.only) if a.only else None, a.urls)
++        if a.cmd == 'get': return get(Path(a.tree).resolve() if a.tree else REPO, set(a.only) if a.only else None, a.urls, objects=a.objects)
+         if a.cmd == 'check':
+             bad = check(REPO, a.release)
+             for l in bad: print(f'[RED] {l}')

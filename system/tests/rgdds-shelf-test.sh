@@ -21,7 +21,7 @@ value() {
     ' "$T/etc/banana/systems.conf"
 }
 mkdir -p "$T/etc/banana" "$T/usr/libexec/banana" "$T/usr/bin"
-for f in usr/libexec/banana/run-ps1-swan usr/libexec/banana/run-azahar usr/libexec/banana/run-bananads usr/bin/bananads; do
+for f in usr/libexec/banana/run-ps1-swan usr/libexec/banana/run-azahar usr/libexec/banana/run-bananads usr/bin/bananads usr/libexec/banana/run-peanuts; do
     : > "$T/$f"; chmod +x "$T/$f"
 done
 mkdir -p "$T/usr/lib/libretro"
@@ -35,6 +35,9 @@ check $? 0 "post-build.sh takes the shared systems.conf"
 check "$(value 3ds run)" "/usr/libexec/banana/run-azahar %ROM%" "3DS games start Azahar RF"
 check "$(value 3ds perf)" superdrastic "with the profile that holds full speed"
 check "$(value nds perf)" steady "DS games keep theirs"
+check "$(value switch run)" "/usr/libexec/banana/run-peanuts %ROM%" "Switch games start directly in Peanuts"
+check "$(value switch ext)" nup "Switch accepts imported NUP games"
+check "$(value switch perf)" balanced "Switch does not force maximum clocks"
 check "$(value dreamcast run)" "/usr/libexec/banana/run-retroarch flycast %ROM%" "Dreamcast games start in RetroArch"
 check "$(value psp run)" "/usr/libexec/banana/run-retroarch ppsspp %ROM%" "and PSP games"
 for s in n64 psp dreamcast dos; do check "$(value $s perf)" superdrastic "$s doesn't hold the GPU at its highest"; done
@@ -44,6 +47,11 @@ check "$(sed -n 's/^theme = //p' system/rootfs/etc/banana/settings.conf)" dark "
 # Buildroot runs the script again on a target it has already changed
 sh buildroot/board/rgdds/post-build.sh "$T" rgdds
 check $? 0 "post-build.sh runs again on its own result"
+check "$(grep -c '^\[switch\]' "$T/etc/banana/systems.conf")" 1 "the Switch shelf is not duplicated"
+mv "$T/usr/libexec/banana/run-peanuts" "$T/peanuts-kept"
+sh buildroot/board/rgdds/post-build.sh "$T" rgdds 2>/dev/null
+check $? 1 "no Switch image without its launcher"
+mv "$T/peanuts-kept" "$T/usr/libexec/banana/run-peanuts"
 
 # an image without one of BananaFront's shaders isn't built (0.7.0 and 0.8.0's had none, and nothing said so)
 for s in zfast-lcd zfast-crt sharp-bilinear; do

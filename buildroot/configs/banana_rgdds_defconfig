@@ -130,6 +130,8 @@ BR2_PACKAGE_QT6MULTIMEDIA=y
 BR2_PACKAGE_QT6MULTIMEDIA_ALSA=y
 BR2_PACKAGE_DEJAVU=y
 BR2_PACKAGE_AZAHAR_RF=y
+# Nintendo Switch: native NUP preparation and dual-screen play, RG DDS only
+BR2_PACKAGE_PEANUTS_NATIVE=y
 # Nintendo DS: BananaDS (patches/bananads turns its picture for this handheld's portrait panels)
 BR2_PACKAGE_BANANADS=y
 # run-port starts the ports' scripts with bash
